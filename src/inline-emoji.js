@@ -37,8 +37,8 @@
     var REACTION_BASE = 'https://sf3-cn.feishucdn.com/obj/lark-reaction-cn/';
     var BUILTIN_MARKET = {
       id: 'public-default', name: '公开表情市场', builtin: true,
-      url: 'https://cdn.jsdelivr.net/gh/Juns-g/lark-inline-emoji-market@main/registry.json',
-      fallbackUrl: 'https://raw.githubusercontent.com/Juns-g/lark-inline-emoji-market/main/registry.json',
+      url: 'https://cdn.jsdelivr.net/gh/nwverse/lark-inline-emoji-market@main/registry.json',
+      fallbackUrl: 'https://raw.githubusercontent.com/nwverse/lark-inline-emoji-market/main/registry.json',
     };
     var MARKET_STORAGE_KEY = 'lark_inline_emoji_markets_v1';
     var MARKET_CACHE_NAME = 'lark-inline-emoji-cache-v1';

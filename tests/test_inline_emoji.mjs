@@ -111,8 +111,8 @@ test('registry resolves relative URLs, excludes unsafe targets and wraps standal
   assert.equal(utils.normalizeRemoteCatalog({ ...inlinePack, groups: [], items: [['WAVE', 'Hi', '', 0]] }).items[0].key, 'WAVE');
 });
 
-const publicMarket = 'https://cdn.jsdelivr.net/gh/Juns-g/lark-inline-emoji-market@main/registry.json';
-const publicFallback = 'https://raw.githubusercontent.com/Juns-g/lark-inline-emoji-market/main/registry.json';
+const publicMarket = 'https://cdn.jsdelivr.net/gh/nwverse/lark-inline-emoji-market@main/registry.json';
+const publicFallback = 'https://raw.githubusercontent.com/nwverse/lark-inline-emoji-market/main/registry.json';
 const marketUrl = 'https://market.example.com/v1/registry.json';
 const packUrl = 'https://market.example.com/packs/cats.json';
 const registry = { v: 1, id: 'main', name: 'Examples', packs: [

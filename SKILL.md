@@ -29,7 +29,7 @@ This skill guides an AI coding agent through installing and maintaining **lark-i
 
 ```bash
 # 1. Clone (or update existing checkout)
-git clone https://github.com/Juns-g/lark-inline-emoji.git ~/.local/src/lark-inline-emoji
+git clone https://github.com/nwverse/lark-inline-emoji.git ~/.local/src/lark-inline-emoji
 cd ~/.local/src/lark-inline-emoji
 
 # 2. Dry-run preflight (read-only: verifies Lark.app path, backup, size budget & coexistence)

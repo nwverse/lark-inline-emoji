@@ -19,7 +19,7 @@
 直接把下面这段话发给正在本机运行、具备终端权限的 AI Agent：
 
 ```text
-请先阅读 https://raw.githubusercontent.com/Juns-g/lark-inline-emoji/main/SKILL.md，
+请先阅读 https://raw.githubusercontent.com/nwverse/lark-inline-emoji/main/SKILL.md，
 然后按其中的步骤帮我安装 lark-inline-emoji 到本机 /Applications/Lark.app：
 1. 克隆仓库到 ~/.local/src/lark-inline-emoji（避免放到 ~/Documents 或 ~/Desktop）
 2. 如已安装 ~/.lark-emoji-kit，使用 --reapply-all 保持双插件共存
@@ -33,7 +33,7 @@
 
 ```bash
 # 通过 skills CLI 安装（自动识别根目录 SKILL.md）
-npx skills add Juns-g/lark-inline-emoji
+npx skills add nwverse/lark-inline-emoji
 ```
 
 或手动拉取到全局技能目录（任选你的 Agent 读取的目录）：
@@ -41,7 +41,7 @@ npx skills add Juns-g/lark-inline-emoji
 ```bash
 # 通用 ~/.agents/skills（Codex / Antigravity / 多 Agent 共享）
 mkdir -p ~/.agents/skills/lark-inline-emoji
-curl -fsSL https://raw.githubusercontent.com/Juns-g/lark-inline-emoji/main/SKILL.md \
+curl -fsSL https://raw.githubusercontent.com/nwverse/lark-inline-emoji/main/SKILL.md \
   -o ~/.agents/skills/lark-inline-emoji/SKILL.md
 
 # Claude Code 专属目录（如需）
@@ -92,7 +92,7 @@ AI 会自动按 [`SKILL.md`](SKILL.md) 执行并在完成后用真实日志验�
 > **macOS 权限提示**：修补 `/Applications/Lark.app` 需要当前终端具备 **「系统设置 → 隐私与安全性 → App 管理」** 权限。请直接在 macOS 本机终端执行（不要在未授权的远程 SSH 中直接写 `/Applications`）。
 
 ```bash
-git clone https://github.com/Juns-g/lark-inline-emoji.git ~/.local/src/lark-inline-emoji
+git clone https://github.com/nwverse/lark-inline-emoji.git ~/.local/src/lark-inline-emoji
 cd ~/.local/src/lark-inline-emoji
 
 # 1. 仅安装本插件（自动备份原版 asar 并重启飞书）
