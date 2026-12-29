@@ -510,7 +510,7 @@ test('live bundle data takes precedence over late embedded bundle without clobbe
 
   win.__LARK_INLINE_EMOJI_START__();
   const api = win.__LARK_INLINE_EMOJI__;
-  assert.equal(api.version, '0.4.1');
+  assert.equal(api.version, '0.5.2');
   assert.equal(typeof api.open, 'function');
   assert.equal(typeof api.close, 'function');
   assert.equal(typeof api.insertInlineEmoji, 'function');
@@ -559,6 +559,7 @@ test('tenant market packs probe Feishu SDK permissions, fail closed without perm
     LarkAPI: {
       transport: {
         callSdkApi: async (cmd, payload) => {
+          if (!payload.triggerKeys) return {};
           calls.push([cmd, payload]);
           return { data: { emojis: { '7000000000000000101': { imageKey: 'v3_ok', text: 'TenantCat' } } } };
         },
@@ -595,7 +596,8 @@ test('tenant market packs probe Feishu SDK permissions, fail closed without perm
     fetch: fetchMock,
     LarkAPI: {
       transport: {
-        callSdkApi: async () => {
+        callSdkApi: async (_cmd, payload) => {
+          if (!payload.triggerKeys) return {};
           attempt += 1;
           if (attempt === 1) throw new Error('sdk warming up');
           return { data: { emojis: { '7000000000000000101': { imageKey: 'v3_ok' } } } };
@@ -674,6 +676,7 @@ test('favorites missing imageKey auto-backfill via Feishu SDK GetEmojisRequest a
     LarkAPI: {
       transport: {
         callSdkApi: async (cmd, payload) => {
+          if (!payload.triggerKeys) return {};
           calls.push([cmd, payload]);
           return {
             data: {
@@ -1020,6 +1023,7 @@ test('grouped imports retain original storage and retry the draft after either s
 test('chat extraction keeps the fiber and installed-catalog fallbacks; grouped imports backfill through the SDK', async () => {
   const calls = [];
   const ctx = startPlugin({ LarkAPI: { transport: { callSdkApi: async (_cmd, payload) => {
+    if (!payload.triggerKeys) return {};
     calls.push(plain(payload.triggerKeys));
     return { data: { emojiResources: { grouped: { key: 'GROUPED', image_key: 'v3_grouped', text: '归组成功' } } } };
   } } } });
@@ -1678,7 +1682,7 @@ test('background SDK backfill preserves import textarea focus so Enter does not 
   const ctx = startPlugin({
     LarkAPI: {
       transport: {
-        callSdkApi: () => new Promise((resolve) => { resolveSdk = resolve; }),
+        callSdkApi: (_cmd, payload) => payload.triggerKeys ? new Promise((resolve) => { resolveSdk = resolve; }) : {},
       },
     },
   });
@@ -1718,4 +1722,568 @@ test('toggleFavorite rolls back and reports error when localStorage quota fails'
   cell.events.contextmenu(event);
   assert.equal(ctx.api.state.favorites.length, 0);
   assert.match(ctx.toast.textContent, /保存收藏失败/);
+});
+
+const reactionKey = 'lark_inline_emoji_reactions_v1';
+const reactionSeedKey = 'lark_inline_emoji_reaction_seed_v1';
+const ownedReactionKey = 'lark_inline_emoji_owned_reactions_v1';
+const favoriteKey = 'lark_inline_emoji_favorites_v1';
+const foreignEmoji = '7000000000000000099';
+const ownedEmoji = '7000000000000000001';
+
+test('full SDK catalog separates hidden, tenant, panel and skin entries without legacy or image aliases', () => {
+  const { utils } = loadPluginInSandbox();
+  const panelNumeric = '7000000000000000002';
+  const emojis = {
+    [ownedEmoji]: { text: '[企业表情]', imageKey: 'v3_owned' },
+    [panelNumeric]: { text: '面板企业表情' },
+    [foreignEmoji]: { isDeleted: true },
+    VRHeadset: { text: 'VR', imageKey: 'emoji_vrheadset_v2.png' },
+    XRHeadset: { text: '[XR]', imageKey: 'emoji_xrheadset_v1.png' },
+    Done: { imageKey: 'emoji_done.png' }, DONE: { imageKey: 'emoji_done.png' },
+    '+1': { imageKey: 'emoji_plusone.png' }, THUMBSUP: { imageKey: 'emoji_plusone.png', skinKeys: ['LightThumbsup', 'DarkThumbsup'] },
+    LightThumbsup: { imageKey: 'emoji_light.png' }, DarkThumbsup: { isDeleted: true },
+    lark_emoji_VR: { imageKey: 'emoji_vr_legacy.png' },
+    2026: { text: '2026' },
+    img_bad: { imageKey: 'img_bad' },
+  };
+  const panel = { emojiPanel: { emojisOrder: [
+    { keys: [{ key: 'XRHeadset' }, { key: 'THUMBSUP', selectedSkinKey: 'LightThumbsup' }, { key: panelNumeric }] },
+    { keys: [{ key: 'DONE' }, { key: 'XRHeadset' }, { key: foreignEmoji }, { key: 'missing' }] },
+  ] } };
+  const { catalog, ownedNumericKeys, metadata } = utils.buildSdkOfficialCatalog(emojis, panel);
+  assert.deepEqual([catalog.id, catalog.name, catalog.kind, catalog.order], ['official-hidden', '飞书全量表情', 'inline', 1]);
+  assert.deepEqual(plain(catalog.groups.map(({ name, count }) => [name, count])), [
+    ['隐藏官方', 2], ['本企业隐藏', 1], ['官方默认', 4], ['肤色变体', 1],
+  ]);
+  assert.deepEqual(plain(catalog.items.map(({ key }) => key)), [
+    '2026', 'VRHeadset', ownedEmoji, 'XRHeadset', 'THUMBSUP', panelNumeric, 'DONE', 'LightThumbsup',
+  ]);
+  assert.deepEqual([...ownedNumericKeys], [ownedEmoji, panelNumeric]);
+  assert.deepEqual(plain(metadata.get(ownedEmoji)), { imageKey: 'v3_owned', label: '企业表情' });
+  assert.equal(metadata.get('Done').imageKey, 'emoji_done.png');
+});
+
+test('opening the overlay retries the full SDK catalog and upgrades only the static library', async () => {
+  const calls = [];
+  const data = { catalogs: [
+    { id: 'official-hidden', name: '官方隐藏', groups: [{ id: 'static', name: '静态分组' }], items: [['VRHeadset', 'VR', '', 0]] },
+    { id: 'local', items: [['LOCAL', 'Local', '', 0]] },
+  ] };
+  let sdkReady = false, finishEmojis;
+  const ctx = startPlugin({ __LARK_INLINE_EMOJI_DATA__: data, LarkAPI: { transport: { callSdkApi(cmd, payload) {
+    if (payload.triggerKeys) return {};
+    calls.push([cmd, plain(payload)]);
+    if (/^5121\|/.test(String(cmd))) return { emojiPanel: { emojisOrder: [{ keys: [{ key: 'XRHeadset' }] }] } };
+    if (!sdkReady) return { data: { emojis: {} } };
+    return new Promise((resolve) => { finishEmojis = resolve; });
+  } } } });
+  const { api, panel, sandbox, storage } = ctx;
+  await flush();
+  assert.equal(calls.length, 2, 'startup and first open share one request');
+  assert.match(calls[0][0], /^4140\|im\.v1\.GetEmojisRequest/);
+  assert.deepEqual(calls[0][1], { version: 0 });
+  assert.match(calls[1][0], /^5121\|im\.v1\.GetEmojiPanelRequest/);
+  assert.deepEqual(calls[1][1], { syncDataStrategy: 2 });
+  assert.equal(api.state.catalogs[0].name, '官方隐藏');
+  assert.equal(storage.has(ownedReactionKey), false);
+
+  sdkReady = true;
+  api.close(); api.open('catalog');
+  click(panel, '静态分组');
+  await flush();
+  assert.deepEqual(calls.slice(2), calls.slice(0, 2), 'the panel request does not wait for the emoji response');
+  finishEmojis({ data: { emojis: {
+    XRHeadset: { text: 'XR', imageKey: 'emoji_xrheadset_v1.png' },
+    [ownedEmoji]: { text: '本企业表情', imageKey: 'v3_owned' },
+  } } });
+  await flush();
+  assert.deepEqual(labels(panel), ['本企业表情', 'XR']);
+  assert.deepEqual(JSON.parse(storage.get(ownedReactionKey)), [ownedEmoji]);
+  api.applyBundleData(data, 'live', true);
+  assert.deepEqual(plain(api.state.catalogs.map(({ id, name }) => [id, name])), [
+    ['official-hidden', '飞书全量表情'], ['local', 'local'],
+  ]);
+
+  click(panel, '贴表情');
+  click(panel, '+ 添加');
+  const form = panel.querySelector('form');
+  form.children[0].value = `${ownedEmoji}=企业贴表情 ${foreignEmoji}`;
+  form.events.submit(event);
+  assert.deepEqual(JSON.parse(storage.get(reactionKey)), ['VRHeadset', 'XRHeadset', 'BIGKISS', 'DULLSTARE', ownedEmoji]);
+  assert.equal(ctx.utils.isReactionEligibleKey(foreignEmoji), false);
+
+  const restarted = startPlugin({ localStorage: sandbox.localStorage, innerWidth: 1280, innerHeight: 800 });
+  assert.deepEqual(plain(restarted.api.state.reactions), JSON.parse(storage.get(reactionKey)));
+  const sent = [];
+  const native = nativeReactionPanel({ onSelect: (key) => sent.push(key) });
+  restarted.sandbox.document.querySelectorAll = (selector) => selector === '.reactionPanel__container' ? [native] : [];
+  restarted.api.close(); restarted.api.tick();
+  restarted.sandbox.document.body.querySelector('.lie-react-fab').click();
+  findNode(restarted.panel, (n) => n.className === 'lie-pick' && n.title === '企业贴表情').click();
+  await flush();
+  assert.deepEqual(sent, [ownedEmoji]);
+  assert.equal(restarted.api.state.open, false);
+  assert.equal(calls.length, 4, 'no requests after the successful load');
+});
+
+test('showing the reaction FAB retries SDK loading and enables double-save for a tenant footer reaction', async () => {
+  const ctx = startPlugin({ innerWidth: 1280, innerHeight: 800 });
+  ctx.sandbox.LarkAPI = { transport: { callSdkApi(cmd, payload) {
+    if (payload.triggerKeys) return {};
+    if (/^5121\|/.test(String(cmd))) return { data: { emojiPanel: { emojisOrder: [{ keys: [{ key: 'XRHeadset' }] }] } } };
+    return { emojis: { XRHeadset: { text: 'XR', imageKey: 'emoji_xrheadset_v1.png' }, [ownedEmoji]: { text: '本企业表情', imageKey: 'v3_owned' } } };
+  } } };
+  const native = nativeReactionPanel({ onSelect() {} });
+  ctx.sandbox.document.querySelectorAll = (selector) => selector === '.reactionPanel__container' ? [native] : [];
+  ctx.api.close(); ctx.api.tick();
+  assert.equal(ctx.api.state.open, false);
+  await flush();
+  const footer = fakeNode('div');
+  footer.closest = () => null;
+  footer.__reactFiber$test = { memoizedProps: { reactionType: ownedEmoji } };
+  ctx.listeners.get('contextmenu')({ target: footer, clientX: 500, clientY: 300 });
+  const pill = ctx.sandbox.document.body.querySelector('.lie-quick-save');
+  assert.equal(pill.children[1].textContent, '收藏并加入贴表情');
+  pill.click();
+  assert.equal(JSON.parse(ctx.storage.get(reactionKey)).at(-1), ownedEmoji);
+  assert.deepEqual(JSON.parse(ctx.storage.get(favoriteKey)).map(({ key, label }) => [key, label]), [[ownedEmoji, '本企业表情']]);
+});
+
+test('reaction keys include hidden emoji, +1 and year keys but exclude images and unverified long numeric keys', () => {
+  const { utils } = loadPluginInSandbox();
+  const allowed = ['VRHeadset', 'XRHeadset', 'BIGKISS', 'DULLSTARE', 'OK', '+1', '2021', '2026', 'PursueUltimate'];
+  const rejected = ['', ' ', 'A'.repeat(129), 'v2_asset', 'v3_asset', 'img_asset', 'emoji.png', foreignEmoji, null];
+  allowed.forEach((key) => assert.equal(utils.isReactionEligibleKey(key), true, key));
+  rejected.forEach((key) => assert.equal(utils.isReactionEligibleKey(key), false, key));
+  assert.deepEqual(plain(utils.normalizeReactionKeys([' +1 ', '+1', 'VRHeadset', ...rejected])), ['+1', 'VRHeadset']);
+  assert.equal(utils.parseKeysInput('+1=赞').entries[0].key, '+1');
+  assert.equal(utils.normalizeFavorite({ key: '+1' }).key, '+1');
+  assert.equal(utils.parseEmojiImportInput('key\tlabel\n+1\t赞').inlineItems[0].key, '+1');
+  assert.equal(utils.parseEmojiImportInput('key\tlabel\n2026\t新年').inlineItems[0].key, '2026');
+});
+
+test('reaction pins use bundle seeds only until customized, and an empty list survives reload', () => {
+  const ctx = startPlugin();
+  const { api, sandbox, storage } = ctx;
+  const hooks = sandbox.__testHooks;
+  assert.deepEqual(plain(api.state.reactions), ['VRHeadset', 'XRHeadset', 'BIGKISS', 'DULLSTARE']);
+  api.applyBundleData({ reactions: [] }, 'embedded', false);
+  assert.deepEqual(plain(api.state.reactions), []);
+  assert.equal(storage.has(reactionKey), false);
+  api.applyBundleData({}, 'legacy', false);
+  assert.deepEqual(plain(api.state.reactions), ['VRHeadset', 'XRHeadset', 'BIGKISS', 'DULLSTARE']);
+  api.applyBundleData({ reactions: [' +1 ', 'OK', 'OK', foreignEmoji] }, 'live:1', true);
+  assert.ok(storage.has(reactionSeedKey));
+  assert.deepEqual(plain(api.state.reactions), ['+1', 'OK']);
+  assert.equal(hooks.moveReactionPin('+1', -1), false);
+  assert.equal(hooks.moveReactionPin('OK', -1), true);
+  assert.equal(hooks.moveReactionPin('OK', 1), true);
+  assert.equal(hooks.toggleReactionPin('XRHeadset', { key: 'XRHeadset', label: '头显' }), true);
+  assert.equal(hooks.toggleReactionPin(foreignEmoji), false);
+  assert.deepEqual(JSON.parse(storage.get(reactionKey)), ['+1', 'OK', 'XRHeadset']);
+  assert.equal(JSON.parse(storage.get(favoriteKey))[0].label, '头显');
+  assert.equal(hooks.toggleReactionPin('+1'), true);
+  api.applyBundleData({ reactions: ['2026'] }, 'live:2', true);
+  assert.deepEqual(plain(api.state.reactions), ['OK', 'XRHeadset']);
+  hooks.removeReactionPin('OK');
+  hooks.removeReactionPin('XRHeadset');
+  const reopened = startPlugin({ localStorage: sandbox.localStorage, __LARK_INLINE_EMOJI_DATA__: { reactions: ['2026'] } });
+  assert.deepEqual(plain(reopened.api.state.reactions), []);
+  assert.equal(reopened.api.state.favorites[0].key, 'XRHeadset');
+});
+
+test('reaction-only seed updates keep deleted favorites deleted, even when the last favorite was removed', () => {
+  const ctx = startPlugin();
+  const seed = { key: 'BIGKISS', label: '如花', imageKey: 'emoji_bigkiss.png' };
+  ctx.api.applyBundleData({ favorites: [seed], reactions: ['BIGKISS'] }, 'embedded:1', false);
+  cells(ctx.panel)[0].events.contextmenu(event);
+  assert.deepEqual(JSON.parse(ctx.storage.get(FAV_KEY)), []);
+  const { api } = startPlugin({ localStorage: ctx.sandbox.localStorage });
+  api.applyBundleData({ favorites: [{ ...seed }], reactions: [] }, 'live:2', true);
+  assert.deepEqual(plain(api.state.favorites), []);
+  assert.deepEqual(plain(api.state.reactions), []);
+  api.applyBundleData({ favorites: [{ key: '2026' }], reactions: [] }, 'live:3', true);
+  assert.deepEqual(plain(api.state.favorites.map(({ key }) => key)), ['2026']);
+});
+
+function nativeReactionPanel(props, instance, parent) {
+  const panel = fakeNode('div');
+  panel.className = 'reactionPanel__container';
+  panel.getBoundingClientRect = () => ({ left: 1050, top: 20, width: 300, height: 130, right: 1350, bottom: 150 });
+  panel['__reactFiber$test'] = { memoizedProps: props, stateNode: instance, return: parent };
+  return panel;
+}
+
+test('native reaction dispatch prefers onSelect, then the bound instance, then contextual onReactionClick', async () => {
+  const { sandbox, api, toast } = startPlugin();
+  const { triggerReaction, findReactionHooks } = sandbox.__testHooks;
+  const calls = [];
+  const message = { id: 'thread-1' };
+  const onReactionClick = (...args) => calls.push(['click', ...args]);
+  const instance = { handleReactionSelect(key) { assert.equal(this, instance); calls.push(['instance', key]); } };
+  const panel = nativeReactionPanel({ onReactionClick, messageItem: message }, instance, {
+    memoizedProps: { onSelect: (...args) => calls.push(['select', ...args]) },
+  });
+  let panels = [panel];
+  sandbox.document.querySelectorAll = (selector) => selector === '.reactionPanel__container' ? panels : [];
+  assert.equal(typeof findReactionHooks(panel).onSelect, 'function');
+  assert.equal(await triggerReaction('BIGKISS'), true);
+  assert.deepEqual(calls, [['select', 'BIGKISS']]);
+  panel['__reactFiber$test'].return.memoizedProps.onSelect = () => { throw new Error('unavailable'); };
+  assert.equal(await triggerReaction('VRHeadset'), true);
+  assert.deepEqual(calls.at(-1), ['instance', 'VRHeadset']);
+  panels = [nativeReactionPanel({}, { props: { onReactionClick, messageItem: message, location: 'thread', isFromThread: true } })];
+  assert.equal(await triggerReaction('+1'), true);
+  assert.deepEqual(plain(calls.at(-1)), ['click', message, '+1', { createBy: 'reaction_list', from: 'thread', actionPosition: 'thread_detail_page' }]);
+  panels = [nativeReactionPanel({ onReactionClick, messageItem: message })];
+  await triggerReaction('OK');
+  assert.deepEqual(plain(calls.at(-1)[3]), { createBy: 'reaction_list', from: 'main', actionPosition: 'chat_window' });
+  assert.deepEqual(plain(api.state.recent.map((item) => item.key)), ['OK', '+1', 'VRHeadset', 'BIGKISS']);
+  assert.equal(await triggerReaction(foreignEmoji), false);
+  assert.equal(calls.length, 4);
+  panels = [];
+  assert.equal(await triggerReaction('BIGKISS'), false);
+  assert.match(toast.textContent, /目标消息/);
+});
+
+test('native reaction refusals stop dispatch without reporting success, but rejections fall back', async () => {
+  const { sandbox, api, storage, toast } = startPlugin();
+  const calls = [];
+  const instance = { handleReactionSelect: (key) => calls.push(['instance', key]) };
+  const props = { onReactionClick: () => calls.push('click'), messageItem: { id: 'A' } };
+  const panel = nativeReactionPanel(props, instance);
+  sandbox.document.querySelectorAll = () => [panel];
+  const { triggerReaction } = sandbox.__testHooks;
+  props.onSelect = () => false;
+  assert.equal(await triggerReaction('BIGKISS'), false);
+  props.onSelect = async () => false;
+  assert.equal(await triggerReaction('BIGKISS'), false);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(plain(api.state.recent), []);
+  assert.equal(storage.has(RECENT_KEY), false);
+  assert.doesNotMatch(toast.textContent, /已贴表情/);
+  props.onSelect = async () => { throw new Error('unavailable'); };
+  assert.equal(await triggerReaction('BIGKISS'), true);
+  assert.deepEqual(calls, [['instance', 'BIGKISS']]);
+});
+
+test('reaction FAB follows native panel direction and hides on disappearance, scroll, Escape or outside press', () => {
+  const timers = new Map();
+  const frames = [];
+  let onMutation;
+  const ctx = startPlugin({ innerWidth: 1280, innerHeight: 800,
+    setTimeout(fn, ms) { const id = Symbol(); timers.set(id, { fn, ms }); return id; },
+    clearTimeout: (id) => timers.delete(id),
+    requestAnimationFrame: (fn) => frames.push(fn),
+    MutationObserver: class {
+      constructor(fn) { onMutation = fn; }
+      observe() {}
+    },
+  });
+  const { api, sandbox: { document: doc }, listeners, utils } = ctx;
+  const fab = doc.body.querySelector('.lie-react-fab');
+  const native = nativeReactionPanel();
+  const hidden = nativeReactionPanel();
+  hidden.style.visibility = 'hidden';
+  native.getBoundingClientRect = () => ({ left: 600, top: 200, width: 345, height: 280, right: 945, bottom: 480 });
+  fab.offsetWidth = 64;
+  fab.offsetHeight = 26;
+  assert.equal(fab.getAttribute('aria-label'), '★ 自定义');
+  assert.ok(fab.classList.contains('lie-fab'));
+  let panels = [native, hidden], scans = 0;
+  doc.querySelectorAll = (selector) => selector === '.reactionPanel__container' ? (scans++, panels) : [];
+  const notify = (target = doc.body, type = 'childList') => onMutation([{ target, type }]);
+  const mutate = (...args) => { notify(...args); frames.shift()(); };
+  const grace = () => [...timers.values()].find(({ ms }) => ms === 120);
+  const visible = () => fab.classList.contains('lie-show');
+  api.tick();
+  assert.equal(visible(), false, 'main overlay takes precedence');
+  api.close();
+  assert.deepEqual(plain(utils.computeReactionFabRect({ right: 600, bottom: 550 }, true,
+    { width: 64, height: 26 }, { width: 500, height: 500 })), { left: 436, top: 474 });
+  notify(fab, 'attributes');
+  assert.equal(frames.length, 0);
+  notify(); notify(); notify();
+  assert.equal(frames.length, 1);
+  assert.equal(scans, 0);
+  frames.shift()();
+  assert.equal(scans, 1);
+  assert.equal(visible(), true);
+  assert.equal(api.state.lastReactionPanel, native);
+  assert.deepEqual(fab.style, { left: '873px', top: '206px' });
+  native.classList.add('positionReverse');
+  mutate(native, 'attributes');
+  assert.deepEqual(fab.style, { left: '873px', top: '446px' });
+
+  native.style.opacity = '0';
+  mutate(native, 'attributes');
+  assert.equal(visible(), true, 'short travel grace');
+  assert.ok(grace());
+  grace().fn();
+  assert.equal(visible(), false);
+  assert.equal(api.state.lastReactionHooks, null);
+
+  native.style.opacity = '1';
+  mutate(native, 'attributes');
+  panels = [];
+  mutate();
+  assert.ok(grace());
+  fab.events.mouseenter();
+  assert.equal(grace(), undefined);
+  api.tick();
+  assert.equal(visible(), true);
+  fab.events.mouseleave();
+  assert.equal(visible(), false);
+  assert.equal(grace(), undefined);
+
+  panels = [native];
+  for (const dismiss of [() => listeners.get('scroll')({ target: doc.body }),
+    () => press(ctx, 'Escape'), () => listeners.get('mousedown')({ target: doc.body })]) {
+    mutate();
+    assert.equal(visible(), true);
+    dismiss();
+    assert.equal(visible(), false);
+    assert.equal(api.state.lastReactionPanel, null);
+    api.tick();
+    mutate();
+    assert.equal(visible(), false, 'dismissed panel stays hidden across tick and mutation');
+    panels = [];
+    mutate();
+    panels = [native];
+  }
+  const second = nativeReactionPanel();
+  mutate();
+  assert.equal(visible(), true);
+  listeners.get('scroll')({ target: doc.body });
+  assert.equal(visible(), false);
+  panels = [second];
+  mutate();
+  assert.equal(visible(), true, 'new panel instance shows FAB again');
+});
+
+test('reaction overlay freezes message and anchor, sends from every inline grid, and keeps composer mode inline', async () => {
+  const sent = [], commands = [];
+  const ctx = startPlugin({ innerWidth: 1280, innerHeight: 800,
+    __LARK_INLINE_EMOJI_DATA__: { reactions: ['VRHeadset'], favorites: [{ key: foreignEmoji, label: '跨租户' }] },
+    LarkAPI: { transport: { callSdkApi(cmd, payload) {
+      if (payload.triggerKeys) return {};
+      if (/^5121\|/.test(cmd)) return { emojiPanel: { emojisOrder: [{ keys: [{ key: 'THUMBSUP' }] }] } };
+      return { emojis: { VRHeadset: { text: 'VR' }, [ownedEmoji]: { text: '本企业表情' },
+        THUMBSUP: { text: '点赞', skinKeys: ['LightThumbsup'] }, LightThumbsup: { text: '浅肤色点赞' } } };
+    } } },
+  });
+  const { api, panel, toast, sandbox: { document: doc } } = ctx;
+  await flush();
+  const messageA = nativeReactionPanel({ onReactionClick: (message, key) => sent.push([message.id, key]), messageItem: { id: 'A' } });
+  const messageB = nativeReactionPanel({ onSelect: (key) => sent.push(['B', key]) });
+  const composer = fakeNode('div');
+  composer.getBoundingClientRect = () => ({ left: 100, top: 80, right: 470, bottom: 470, width: 370, height: 390 });
+  const fab = doc.body.querySelector('.lie-react-fab');
+  const pick = (label) => findNode(panel, (n) => n.className === 'lie-pick' && n.title === label);
+  const hint = () => findNode(panel, (n) => n.classList.contains('lie-reaction-hint'));
+  let panels;
+  doc.querySelectorAll = (selector) => selector === '.reactionPanel__container' ? panels :
+    selector === '.emoji-panel-body' ? [{ parentElement: composer }] : [];
+  api.state.lastEditor = { execCommand: (cmd, payload) => commands.push([cmd, plain(payload)]) };
+  const openReaction = (beforeClick = []) => {
+    panels = [messageA];
+    api.tick();
+    assert.equal(fab.classList.contains('lie-show'), true);
+    fab.events.mouseenter();
+    const hooks = api.state.lastReactionHooks;
+    panels = beforeClick;
+    api.tick();
+    assert.equal(api.state.reactFabHover, true);
+    assert.equal(api.state.lastReactionPanel, messageA);
+    assert.equal(api.state.lastReactionHooks, hooks);
+    ctx.listeners.get('mousedown')({ target: fab });
+    fab.events.mousedown(event);
+    fab.click();
+    assert.equal(api.state.panelMode, 'reaction');
+    assert.equal(api.state.view, 'reactions');
+    assert.equal(api.state.activeReactionHooks, hooks);
+    assert.equal(fab.classList.contains('lie-show'), false);
+    assert.match(hint().textContent, /点击直接贴到该消息/);
+  };
+  api.close();
+  openReaction([messageB]);
+  panels = [];
+  api.tick();
+  assert.deepEqual(panel.style, { left: '912px', top: '20px', width: '360px', height: '360px' });
+  pick('VR').click();
+  await flush();
+  assert.deepEqual(sent, [['A', 'VRHeadset']]);
+  assert.equal(api.state.open, false);
+  assert.equal(api.state.panelMode, 'inline');
+  assert.equal(api.state.activeReactionHooks, null);
+  assert.equal(api.state.reactionAnchorRect, null);
+
+  for (const [group, label, key] of [['隐藏官方', 'VR', 'VRHeadset'], ['本企业隐藏', '本企业表情', ownedEmoji],
+    ['官方默认', '点赞', 'THUMBSUP'], ['肤色变体', '浅肤色点赞', 'LightThumbsup']]) {
+    openReaction();
+    panels = [messageB]; api.tick();
+    click(panel, '已装词库');
+    assert.match(panel.querySelector('.lie-source-count').parentNode.title, /飞书全量表情/);
+    click(panel, group);
+    pick(label).click();
+    await flush();
+    assert.deepEqual(sent.at(-1), ['A', key]);
+    assert.equal(api.state.open, false);
+  }
+
+  openReaction();
+  click(panel, '★ 收藏 (1)');
+  pick('跨租户').click();
+  assert.match(toast.textContent, /跨租户自定义表情仅支持正文发送，不支持贴表情/);
+  assert.equal(api.state.open, true);
+  assert.equal(sent.length, 5);
+  assert.deepEqual(commands, []);
+  click(panel, '最近');
+  pick('浅肤色点赞').click();
+  await flush();
+  assert.deepEqual(sent.at(-1), ['A', 'LightThumbsup']);
+  assert.equal(api.state.open, false);
+
+  doc.body.children[0].children[0].click();
+  assert.equal(api.state.panelMode, 'inline');
+  assert.equal(hint(), undefined);
+  click(panel, '贴表情');
+  pick('VR').click();
+  click(panel, '已装词库');
+  click(panel, '本企业隐藏');
+  pick('本企业表情').click();
+  click(panel, '★ 收藏 (1)');
+  pick('跨租户').click();
+  assert.deepEqual(commands, [['emoji', { text: '[VR]', key: 'VRHeadset', larkEmojiKey: 'VRHeadset' }],
+    ['emoji', { text: '[本企业表情]', key: ownedEmoji, larkEmojiKey: ownedEmoji }],
+    ['emoji', { text: '[跨租户]', key: foreignEmoji, larkEmojiKey: foreignEmoji }]]);
+  assert.equal(api.state.open, true);
+  assert.equal(sent.length, 6);
+});
+
+test('reaction tab adds valid pins and favorites, inserts inline, and reorders without removing favorites', () => {
+  const ctx = startPlugin({ __LARK_INLINE_EMOJI_DATA__: { reactions: ['OK'], favorites: [{ key: foreignEmoji }, { key: 'DULLSTARE', label: '凝视' }],
+    catalogs: [{ id: 'local', items: [['XRHeadset', '新头显', 'emoji_xr.png', 0], [foreignEmoji, '跨租户', '', 0]] }] } });
+  const { panel, api, toast } = ctx;
+  const cell = (label) => findNode(panel, (n) => n.className === 'lie-cell' && n.children[0].title === label);
+  click(cell('凝视'), '贴');
+  assert.equal(button(cell('凝视'), '贴').getAttribute('aria-pressed'), 'true');
+  assert.equal(button(cell(foreignEmoji), '贴'), undefined);
+  click(panel, '已装词库');
+  click(cell('新头显'), '贴');
+  assert.equal(button(cell('跨租户'), '贴'), undefined);
+  click(cell('新头显'), '贴');
+  assert.equal(button(cell('新头显'), '贴').getAttribute('aria-pressed'), 'false');
+  click(panel, '贴表情');
+  click(panel, '+ 添加');
+  let form = findNode(panel, (n) => n.tagName === 'FORM');
+  form.children[0].value = foreignEmoji;
+  form.events.submit(event);
+  assert.match(toast.textContent, /长数字 key 不支持贴表情/);
+  assert.deepEqual(plain(api.state.reactions), ['OK', 'DULLSTARE']);
+  form.children[0].value = 'VRHeadset=VR BIGKISS=如花 +1=赞 ' + foreignEmoji;
+  form.events.submit(event);
+  const commands = [];
+  api.state.lastEditor = { execCommand: (...args) => commands.push(args) };
+  cell('如花').children[0].click();
+  assert.deepEqual(plain(commands), [['emoji', { text: '[如花]', key: 'BIGKISS', larkEmojiKey: 'BIGKISS' }]]);
+  assert.equal(api.state.open, true);
+  click(panel, '管理');
+  click(cell('如花'), '←');
+  assert.deepEqual(plain(api.state.reactions), ['OK', 'DULLSTARE', 'BIGKISS', 'VRHeadset', '+1']);
+  click(cell('如花'), '→');
+  click(cell('如花'), '×');
+  assert.deepEqual(plain(api.state.reactions), ['OK', 'DULLSTARE', 'VRHeadset', '+1']);
+  assert.ok(api.state.favorites.some((item) => item.key === 'BIGKISS' && item.label === '如花'));
+});
+
+test('reaction metadata keeps favorite labels, resolves catalogs before recent, and fills seed previews with 4140', async () => {
+  const calls = [];
+  const ctx = startPlugin({ __LARK_INLINE_EMOJI_DATA__: { reactions: ['VRHeadset', 'XRHeadset', 'OK'],
+    favorites: [{ key: 'VRHeadset', label: '我的头显' }],
+    catalogs: [{ id: 'official-hidden', items: [['VRHeadset', '官方头显', 'emoji_vr.png', 0]] }] },
+    LarkAPI: { transport: { callSdkApi(cmd, payload) {
+      if (!payload.triggerKeys) return {};
+      calls.push([cmd, payload]);
+      return { data: { emojiResources: { xrheadset: { text: '[新头显]', image_key: 'emoji_xr.png' } } } };
+    } } },
+  });
+  ctx.api.insertInlineEmoji({ key: 'OK' }); // No composer: no MRU entry should be written.
+  ctx.api.state.lastEditor = { execCommand() {} };
+  ctx.api.insertInlineEmoji({ key: 'OK', label: '好', imageKey: 'emoji_ok.png' });
+  const { resolveReactionItem } = ctx.sandbox.__testHooks;
+  assert.deepEqual(plain(resolveReactionItem('VRHeadset')), { key: 'VRHeadset', label: '我的头显', imageKey: 'emoji_vr.png' });
+  assert.deepEqual(plain(resolveReactionItem('OK')), { key: 'OK', label: '好', imageKey: 'emoji_ok.png' });
+  click(ctx.panel, '贴表情');
+  await flush();
+  assert.match(calls[0][0], /^4140\|im\.v1\.GetEmojisRequest/);
+  assert.deepEqual(plain(calls.map(([, data]) => data.triggerKeys)), [['XRHeadset']]);
+  const image = findNode(ctx.panel, (n) => n.tagName === 'IMG' && n.alt === '新头显');
+  assert.equal(image.src, 'native-resource://sdk/image?key=emoji_xr.png');
+  assert.deepEqual(plain(ctx.api.state.favorites.map((item) => item.key)), ['VRHeadset']);
+});
+
+test('4140 metadata stays cached when a reaction pin is removed during the request', async () => {
+  let resolveSdk;
+  const calls = [];
+  const ctx = startPlugin({ __LARK_INLINE_EMOJI_DATA__: { reactions: ['XRHeadset'] },
+    LarkAPI: { transport: { callSdkApi(cmd, payload) {
+      if (!payload.triggerKeys) return {};
+      calls.push([cmd, payload]);
+      return new Promise((resolve) => { resolveSdk = resolve; });
+    } } },
+  });
+  click(ctx.panel, '贴表情');
+  await flush();
+  assert.deepEqual(plain(calls.map(([, data]) => data.triggerKeys)), [['XRHeadset']]);
+  const { removeReactionPin, toggleReactionPin, resolveReactionItem } = ctx.sandbox.__testHooks;
+  assert.equal(removeReactionPin('XRHeadset'), true);
+  resolveSdk({ emojis: { XRHeadset: { text: '新头显', imageKey: 'emoji_xr.png' } } });
+  await flush();
+  assert.equal(toggleReactionPin('XRHeadset'), true);
+  assert.deepEqual(plain(resolveReactionItem('XRHeadset')), { key: 'XRHeadset', label: '新头显', imageKey: 'emoji_xr.png' });
+  assert.equal(calls.length, 1);
+});
+
+test('right-clicking a footer reaction saves it idempotently to both lists while inline favorites stay independent', () => {
+  const ctx = startPlugin();
+  const { sandbox, utils, storage } = ctx;
+  const portal = sandbox.document.body.children[0];
+  const pill = portal.children[2];
+  const img = fakeNode('img', { title: '[新年快乐]', src: 'native-resource://sdk/image?key=emoji_2026.png' });
+  const footer = fakeNode('div');
+  footer.appendChild(img);
+  const count = fakeNode('span', {}, '2');
+  count.parentElement = footer;
+  count.closest = () => null;
+  footer['__reactFiber$test'] = { stateNode: footer, return: { memoizedProps: { reactionType: '2026' } } };
+  assert.deepEqual(plain(utils.extractReactionFromElement(count)), { key: '2026', label: '新年快乐', imageKey: 'emoji_2026.png' });
+  const menu = (target) => ctx.listeners.get('contextmenu')({ target, clientX: 500, clientY: 300 });
+  menu(count);
+  assert.equal(pill.children[0].textContent, '★');
+  assert.equal(pill.children[1].textContent, '收藏并加入贴表情');
+  pill.click();
+  menu(count);
+  assert.equal(pill.getAttribute('data-saved'), 'true');
+  pill.click();
+  const wrapper = fakeNode('span');
+  wrapper.className = 'larkw-emoji__wrapper';
+  wrapper.id = '+1';
+  const wrapperImg = fakeNode('img', { alt: '赞', src: 'native-resource://sdk/image?key=emoji_like.png' });
+  wrapper.appendChild(wrapperImg);
+  wrapperImg.closest = (selector) => ['.larkw-emoji__wrapper[id]', '.larkw-emoji__wrapper'].includes(selector) ? wrapper : null;
+  assert.equal(utils.extractReactionFromElement(wrapperImg), null);
+  menu(wrapperImg);
+  assert.equal(pill.children[1].textContent, '收藏「赞」');
+  pill.click();
+  const inline = fakeNode('span', { 'data-lark-emoji-key': 'WAVE', title: '打招呼' });
+  inline.closest = (selector) => selector === '[data-lark-emoji-key]' ? inline : null;
+  menu(inline); pill.click();
+  footer['__reactFiber$test'].return.memoizedProps.reactionType = foreignEmoji;
+  menu(count);
+  assert.equal(pill.children[1].textContent, '收藏「新年快乐」');
+  pill.click();
+  assert.deepEqual(JSON.parse(storage.get(reactionKey)), ['VRHeadset', 'XRHeadset', 'BIGKISS', 'DULLSTARE', '2026']);
+  assert.deepEqual(JSON.parse(storage.get(favoriteKey)).map((item) => item.key), ['2026', '+1', 'WAVE', foreignEmoji]);
 });

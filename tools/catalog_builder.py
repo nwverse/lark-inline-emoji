@@ -18,15 +18,20 @@ SAFE_CATALOG_ID = re.compile(r'^[a-zA-Z0-9_-]{1,64}$')
 SAFE_IMAGE_KEY = re.compile(r'^[A-Za-z0-9_.-]{1,256}$')
 IMAGE_ASSET_KEY = re.compile(r'^(?:v[23]_|img_)|\.(?:png|jpe?g|gif|webp)$', re.I)
 REACTION_FILENAME = re.compile(r'\.(?:png|jpe?g|gif|webp)$', re.I)
-TABLE_KEY = re.compile(r'^(?:\d{5,}|(?!\d+$)[A-Za-z0-9][A-Za-z0-9_-]{1,63})$', re.ASCII)
+INLINE_KEY = re.compile(r'^(?:\+1|[A-Za-z0-9][A-Za-z0-9_-]{0,127})$')
+TABLE_KEY = re.compile(r'^(?:\+1|\d{5,}|(?!\d+$)[A-Za-z0-9][A-Za-z0-9_-]{1,63})$', re.ASCII)
 TABLE_EXTENSIONS = ('.tsv', '.csv', '.md')
 CDN_BASE = 'https://s3-imfile.feishucdn.com/static-resource/v1/'
 REACTION_BASE = 'https://sf3-cn.feishucdn.com/obj/lark-reaction-cn/'
 REMOTE_CACHE_TTL_SEC = 24 * 60 * 60
 # Keep embedded base64 payload compact so combined lark-api-injected.js stays well
-# below Lark Desktop's ~704 KiB preload script buffer ceiling (0xB0000 bytes).
-# Full catalogs (including large sticker packs) are always written to live-data.json.
-MAX_EMBED_B64_BYTES = 48 * 1024
+# below Lark Desktop's ~704 KiB preload script buffer ceiling (640 KiB guardrail).
+# Only lightweight seed data is embedded; full catalogs load from live-data.json.
+MAX_EMBED_B64_BYTES = 8 * 1024
+OFFICIAL_HIDDEN_CATALOG_ID = 'official-hidden'
+OFFICIAL_HIDDEN_CATALOG_FILE = 'official-hidden-emojis.json'
+DEFAULT_REACTION_KEYS = ('VRHeadset', 'XRHeadset', 'BIGKISS', 'DULLSTARE')
+REACTION_NUMERIC_KEY = re.compile(r'^\d{10,}$', re.ASCII)
 
 
 def default_kit_home():
@@ -111,7 +116,8 @@ def read_table_catalog(path):
             k = next((i for i in keys if cells[i].isdigit()), None)
         if k is None:
             k = next((i for i in keys if re.fullmatch(r'[A-Z][A-Z0-9_-]*', cells[i])), keys[-1] if keys else None)
-        if k not in keys:
+        if k not in keys and not ('key' in headers and k < len(cells) and
+                                  INLINE_KEY.fullmatch(cells[k]) and not IMAGE_ASSET_KEY.search(cells[k])):
             continue
         image = headers.get('image', images[0] if images else None)
         label = headers.get('label', next((i for i, c in enumerate(cells) if c and i not in (k, image)), None))
@@ -367,6 +373,69 @@ def load_favorites_seed(kit_home):
     return out
 
 
+def normalize_reaction_key(raw):
+    if isinstance(raw, dict):
+        raw = raw.get('key') or raw.get('id') or raw.get('emojiKey')
+    if not isinstance(raw, str):
+        return None
+    key = raw.strip()
+    if not key or len(key) > 128 or IMAGE_ASSET_KEY.search(key) or REACTION_NUMERIC_KEY.fullmatch(key):
+        return None
+    return key
+
+
+def load_reaction_seeds(kit_home):
+    path = os.path.join(kit_home, 'reactions.json')
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return list(DEFAULT_REACTION_KEYS)
+    if isinstance(raw, list):
+        rows = raw
+    elif isinstance(raw, dict):
+        rows = raw.get('items') if isinstance(raw.get('items'), list) else raw.get('keys')
+    else:
+        rows = None
+    if not isinstance(rows, list):
+        return list(DEFAULT_REACTION_KEYS)
+    out = []
+    seen = set()
+    for row in rows:
+        key = normalize_reaction_key(row)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(key)
+    return out
+
+
+def official_hidden_catalog_path(kit_home=None):
+    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    candidates = [os.path.join(base, 'examples', OFFICIAL_HIDDEN_CATALOG_FILE)]
+    if kit_home:
+        candidates.append(os.path.join(kit_home, 'app', 'examples', OFFICIAL_HIDDEN_CATALOG_FILE))
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def load_official_hidden_catalog(kit_home=None):
+    path = official_hidden_catalog_path(kit_home)
+    if not path:
+        return None
+    try:
+        with open(path, 'r', encoding='utf-8-sig') as f:
+            raw = json.load(f)
+        cat = normalize_catalog(prepare_catalog(raw, OFFICIAL_HIDDEN_CATALOG_ID))
+    except Exception:
+        return None
+    if not cat or cat.get('id') != OFFICIAL_HIDDEN_CATALOG_ID:
+        return None
+    return cat
+
+
 def load_catalogs_dir(catalogs_dir, allow_network=True):
     if not os.path.isdir(catalogs_dir):
         return []
@@ -394,27 +463,33 @@ def _encode_payload(payload):
     return raw, gz, b64
 
 
-def select_embedded_payload(favorites, catalogs, max_embed_b64_bytes=MAX_EMBED_B64_BYTES):
+def select_embedded_payload(favorites, catalogs, max_embed_b64_bytes=MAX_EMBED_B64_BYTES, reactions=None):
     """Select a size-bounded subset to embed inline in catalog-data.js.
 
     Favorites are embedded first, followed by inline catalogs (prioritized over
     large sticker-image catalogs) as long as the gzip+base64 blob stays within
     max_embed_b64_bytes. Oversized catalogs still load from live-data.json.
     """
+    def make_payload(chosen_catalogs):
+        payload = {'v': 1, 'favorites': favorites, 'catalogs': chosen_catalogs}
+        if reactions is not None:
+            payload['reactions'] = reactions
+        return payload
+
     chosen = []
     # Prioritize inline catalogs first (small, directly insertable), then order/name
     prioritized = sorted(
         catalogs,
         key=lambda c: (0 if c.get('kind') == 'inline' else 1, c.get('order', 100), c.get('name', '')),
     )
-    best_payload = {'v': 1, 'favorites': favorites, 'catalogs': []}
+    best_payload = make_payload([])
     _, best_gz, best_b64 = _encode_payload(best_payload)
     if len(best_b64) > max_embed_b64_bytes:
         # Even favorites alone exceed budget: omit embedded blob and rely on live-data.json
         return [], b'', ''
     for cat in prioritized:
         cand_cats = chosen + [cat]
-        cand_payload = {'v': 1, 'favorites': favorites, 'catalogs': cand_cats}
+        cand_payload = make_payload(cand_cats)
         _, cand_gz, cand_b64 = _encode_payload(cand_payload)
         if len(cand_b64) <= max_embed_b64_bytes:
             chosen = cand_cats
@@ -423,26 +498,33 @@ def select_embedded_payload(favorites, catalogs, max_embed_b64_bytes=MAX_EMBED_B
     chosen_ids = {c['id'] for c in chosen}
     ordered_chosen = [c for c in catalogs if c['id'] in chosen_ids]
     if ordered_chosen != chosen:
-        _, best_gz, best_b64 = _encode_payload({'v': 1, 'favorites': favorites, 'catalogs': ordered_chosen})
+        _, best_gz, best_b64 = _encode_payload(make_payload(ordered_chosen))
     return ordered_chosen, best_gz, best_b64
 
 
 def build_bundle(kit_home, allow_network=True, max_embed_b64_bytes=MAX_EMBED_B64_BYTES):
     catalogs_dir = os.path.join(kit_home, 'catalogs')
     catalogs = load_catalogs_dir(catalogs_dir, allow_network=allow_network)
+    if not any(c.get('id') == OFFICIAL_HIDDEN_CATALOG_ID for c in catalogs):
+        builtin = load_official_hidden_catalog(kit_home)
+        if builtin:
+            catalogs.append(builtin)
+            catalogs.sort(key=lambda c: (c['order'], c['name']))
     favorites = load_favorites_seed(kit_home)
     markets = load_markets(kit_home)
+    reactions = load_reaction_seeds(kit_home)
     payload = {
         'v': 1,
         'favorites': favorites,
         'catalogs': catalogs,
         'markets': markets,
+        'reactions': reactions,
     }
     raw_bytes, gz_bytes, _ = _encode_payload(payload)
     digest = hashlib.sha256(raw_bytes).hexdigest()[:12]
 
     embedded_catalogs, embedded_gz, embedded_b64 = select_embedded_payload(
-        favorites, catalogs, max_embed_b64_bytes=max_embed_b64_bytes
+        favorites, catalogs, max_embed_b64_bytes=max_embed_b64_bytes, reactions=reactions
     )
 
     os.makedirs(os.path.join(kit_home, 'build'), exist_ok=True)

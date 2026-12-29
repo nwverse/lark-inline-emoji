@@ -68,8 +68,11 @@ def sync_app_files(kit_home):
     app_dir = os.path.join(kit_home, 'app')
     os.makedirs(os.path.join(app_dir, 'src'), exist_ok=True)
     os.makedirs(os.path.join(app_dir, 'tools'), exist_ok=True)
+    os.makedirs(os.path.join(app_dir, 'examples'), exist_ok=True)
     feature_src = os.path.join(REPO_ROOT, 'src', 'inline-emoji.js')
     _copy_if_distinct(feature_src, os.path.join(app_dir, 'src', 'inline-emoji.js'))
+    hidden_catalog_src = os.path.join(REPO_ROOT, 'examples', 'official-hidden-emojis.json')
+    _copy_if_distinct(hidden_catalog_src, os.path.join(app_dir, 'examples', 'official-hidden-emojis.json'))
     for tool_name in ('asar_patch.py', 'catalog_builder.py', 'install.py', 'market_builder.py', 'watch.py'):
         src = os.path.join(SCRIPT_DIR, tool_name)
         dst = os.path.join(app_dir, 'tools', tool_name)

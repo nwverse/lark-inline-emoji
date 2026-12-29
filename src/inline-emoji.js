@@ -23,21 +23,26 @@
 
     var STYLE_ID = 'lark-inline-emoji-style';
     var PORTAL_ID = 'lark-inline-emoji-portal';
-    var VERSION = '0.4.1';
+    var VERSION = '0.5.2';
     var FAV_LS_KEY = 'lark_inline_emoji_favorites_v1';
     var GROUPS_LS_KEY = 'lark_inline_emoji_groups_v1';
     var RECENT_LS_KEY = 'lark_inline_emoji_recent_v1';
     var REMOTE_PREVIEW_LS_KEY = 'lark_inline_emoji_remote_preview_v1';
     var SEED_DIGEST_KEY = 'lark_inline_emoji_seed_digest_v1';
+    var REACTION_LS_KEY = 'lark_inline_emoji_reactions_v1';
+    var REACTION_SEED_DIGEST_KEY = 'lark_inline_emoji_reaction_seed_v1';
+    var OWNED_REACTION_LS_KEY = 'lark_inline_emoji_owned_reactions_v1';
+    var DEFAULT_REACTION_SEEDS = ['VRHeadset', 'XRHeadset', 'BIGKISS', 'DULLSTARE'];
     var IMAGE_ASSET_KEY = /^(?:v[23]_|img_)|\.(?:png|jpe?g|gif|webp)$/i;
     var REACTION_FILENAME = /\.(?:png|jpe?g|gif|webp)$/i;
+    var REACTION_NUMERIC_KEY = /^\d{10,}$/;
     var PAGE_SIZE = 60;
     var RECENT_LIMIT = 60;
     var LIVE_POLL_MS = 8000;
     var SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
     var SAFE_IMAGE_KEY = /^[A-Za-z0-9_.-]{1,256}$/;
-    var INLINE_KEY = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
-    var TABLE_KEY = /^(?:\d{5,}|(?!\d+$)[A-Za-z0-9][A-Za-z0-9_-]{1,63})$/;
+    var INLINE_KEY = /^(?:\+1|[A-Za-z0-9][A-Za-z0-9_-]{0,127})$/;
+    var TABLE_KEY = /^(?:\+1|\d{5,}|(?!\d+$)[A-Za-z0-9][A-Za-z0-9_-]{1,63})$/;
     var CDN_BASE = 'https://s3-imfile.feishucdn.com/static-resource/v1/';
     var REACTION_BASE = 'https://sf3-cn.feishucdn.com/obj/lark-reaction-cn/';
     var BUILTIN_MARKET = {
@@ -50,6 +55,15 @@
     var DEFAULT_PREVIEW_BASES = { cdnBase: CDN_BASE, reactionCdnBase: REACTION_BASE };
 
     // ---------- Pure helpers (exported for unit tests) ----------
+    function isReactionEligibleKey(key) {
+      return typeof key === 'string' && Boolean((key = key.trim()) && key.length <= 128 && !IMAGE_ASSET_KEY.test(key) &&
+        (!REACTION_NUMERIC_KEY.test(key) || sdkOwnedReactionKeys.has(key)));
+    }
+
+    function normalizeReactionKeys(list) {
+      return Array.isArray(list) ? [...new Set(list.filter(isReactionEligibleKey).map(function (key) { return key.trim(); }))] : [];
+    }
+
     function cleanLabel(raw) {
       var s = String(raw || '').trim();
       if (s.length > 2 && s.charAt(0) === '[' && s.charAt(s.length - 1) === ']') {
@@ -231,6 +245,56 @@
         groups: groups,
         items: items,
       };
+    }
+
+    function buildSdkOfficialCatalog(emojisMap, panelPayload) {
+      var order = panelPayload && panelPayload.emojiPanel && panelPayload.emojiPanel.emojisOrder;
+      if (!emojisMap || typeof emojisMap !== 'object' || Array.isArray(emojisMap) || !Array.isArray(order)) return null;
+      var metadata = new Map(), ownedNumericKeys = new Set();
+      Object.keys(emojisMap).forEach(function (key) {
+        var entry = emojisMap[key];
+        if (!entry || typeof entry !== 'object' || entry.isDeleted || !INLINE_KEY.test(key) || IMAGE_ASSET_KEY.test(key)) return;
+        var imageKey = String(entry.imageKey || entry.image_key || '').trim();
+        metadata.set(key, { imageKey: SAFE_IMAGE_KEY.test(imageKey) ? imageKey : '', label: cleanLabel(entry.text || entry.i18nText || '') || key });
+        if (REACTION_NUMERIC_KEY.test(key)) ownedNumericKeys.add(key);
+      });
+      var panelKeys = new Set(), panelSkinKeys = new Set(), panelImageKeys = new Set();
+      order.forEach(function (row) {
+        if (row && Array.isArray(row.keys)) row.keys.forEach(function (item) {
+          if (item && metadata.has(item.key)) panelKeys.add(item.key);
+        });
+      });
+      if (!panelKeys.size) return null;
+      panelKeys.forEach(function (key) {
+        var skinKeys = emojisMap[key].skinKeys;
+        if (Array.isArray(skinKeys)) skinKeys.forEach(function (skinKey) { panelSkinKeys.add(skinKey); });
+        var imageKey = metadata.get(key).imageKey;
+        if (imageKey) panelImageKeys.add(imageKey);
+      });
+      var groups = [
+        { id: 'hidden-official', name: '隐藏官方', count: 0 },
+        { id: 'hidden-tenant', name: '本企业隐藏', count: 0 },
+        { id: 'official-default', name: '官方默认', count: 0 },
+        { id: 'skin-variants', name: '肤色变体', count: 0 },
+      ];
+      var rows = [[], [], [], []];
+      function add(key, index) {
+        var meta = metadata.get(key), group = groups[index];
+        if (!meta || /^Lark_Emoji_/i.test(key)) return;
+        rows[index].push({ key: key, label: meta.label, imageKey: meta.imageKey, groupId: group.id, groupName: group.name });
+        group.count++;
+      }
+      metadata.forEach(function (meta, key) {
+        if (panelKeys.has(key) || panelSkinKeys.has(key)) return;
+        if (ownedNumericKeys.has(key)) add(key, 1);
+        else if (!panelImageKeys.has(meta.imageKey)) add(key, 0);
+      });
+      panelKeys.forEach(function (key) { add(key, 2); });
+      panelSkinKeys.forEach(function (key) { if (!panelKeys.has(key)) add(key, 3); });
+      var items = [].concat.apply([], rows);
+      if (!items.length) return null;
+      return { catalog: { id: 'official-hidden', name: '飞书全量表情', kind: 'inline', order: 1,
+        cdnBase: CDN_BASE, reactionCdnBase: REACTION_BASE, groups: groups, items: items }, ownedNumericKeys: ownedNumericKeys, metadata: metadata };
     }
 
     // Common GB2312 characters and catalog labels, romanized with Unicode ICU Han-Latin.
@@ -604,7 +668,8 @@
             var l = header && header.includes('label') ? header.indexOf('label') : cells.findIndex(function (cell, i) {
               return cell && i !== k && i !== image;
             });
-            record(keyIndices.includes(k) ? cells[k] : '', cells[l], cells[image]);
+            var validKey = keyIndices.includes(k) || (header && header[k] === 'key' && INLINE_KEY.test(cells[k] || ''));
+            record(validKey ? cells[k] : '', cells[l], cells[image]);
             return;
           }
           var parsed = parseKeysInput(line);
@@ -624,6 +689,13 @@
       favorites: [],
       groups: [],
       recent: [],
+      reactions: DEFAULT_REACTION_SEEDS.slice(),
+      lastReactionPanel: null,
+      lastReactionHooks: null,
+      reactFabHover: false,
+      panelMode: 'inline',
+      activeReactionHooks: null,
+      reactionAnchorRect: null,
       remotePreview: true,
       settingsOpen: false,
       favoriteGroupId: '',
@@ -664,11 +736,15 @@
 
     // ---------- Market persistence, SDK permission probe, and lazy fetch ----------
     var EMOJI_PROBE_CMD = '4140|im.v1.GetEmojisRequest|im.v1.GetEmojisResponse|1|GET_EMOJIS';
+    var EMOJI_PANEL_CMD = '5121|im.v1.GetEmojiPanelRequest|im.v1.GetEmojiPanelResponse|1|GET_EMOJI_PANEL';
     var REGISTRY_CACHE_TTL_MS = 10 * 60 * 1000;
     var probeCache = Object.create(null);
     var probePending = new Set();
     var backfillAttempted = new Set();
     var backfillPending = new Set();
+    var reactionMetadata = new Map();
+    var sdkOwnedReactionKeys = new Set();
+    var sdkOfficialCatalog, sdkOfficialRequest;
     var configuredMarkets = [];
     var subscriptions = [];
     var registries = new Map();
@@ -749,6 +825,11 @@
       state.localCatalogs.concat(state.installedCatalogs).forEach(function (cat) {
         if (!catalogs.has(cat.id)) catalogs.set(cat.id, cat);
       });
+      if (sdkOfficialCatalog) {
+        var existingOfficial = catalogs.get(sdkOfficialCatalog.id);
+        if (!existingOfficial || existingOfficial.name === '官方隐藏') catalogs.set(sdkOfficialCatalog.id, sdkOfficialCatalog);
+        else catalogs.set('sdk-official', Object.assign({}, sdkOfficialCatalog, { id: 'sdk-official' }));
+      }
       if (state.view === 'catalog' && !catalogs.has(state.activeCatalogId)) state.activeGroupId = '';
       state.catalogs = Array.from(catalogs.values());
       syncDebugHandle();
@@ -825,6 +906,35 @@
       return null;
     }
 
+    function loadSdkOfficialCatalog() {
+      if (sdkOfficialCatalog || sdkOfficialRequest) return;
+      var callSdk = getSdkCall();
+      if (!callSdk) return;
+      var context = { parentContextId: '', collectTrace: false };
+      sdkOfficialRequest = Promise.all([
+        Promise.resolve().then(function () { return callSdk(EMOJI_PROBE_CMD, { version: 0 }, context); }),
+        Promise.resolve().then(function () { return callSdk(EMOJI_PANEL_CMD, { syncDataStrategy: 2 }, context); }),
+      ]).then(function (responses) {
+        var emojis = responses[0], panel = responses[1];
+        var full = buildSdkOfficialCatalog(emojis && (emojis.data || emojis).emojis, panel && (panel.data || panel));
+        if (!full) return;
+        sdkOwnedReactionKeys.clear();
+        full.ownedNumericKeys.forEach(function (key) { sdkOwnedReactionKeys.add(key); });
+        writeStorage(OWNED_REACTION_LS_KEY, Array.from(sdkOwnedReactionKeys));
+        state.reactions = normalizeReactionKeys(state.reactions);
+        full.metadata.forEach(function (meta, key) { reactionMetadata.set(key, meta); });
+        sdkOfficialCatalog = full.catalog;
+        if (state.view === 'catalog' && state.activeCatalogId === sdkOfficialCatalog.id) state.activeGroupId = '';
+        mergeInstalledCatalogs();
+        if (state.open) {
+          if (panelComposing) pendingRender = true;
+          else renderPanel();
+        }
+      }).catch(function () {}).finally(function () {
+        sdkOfficialRequest = null;
+      });
+    }
+
     function collectProbeKeys(registry) {
       var out = [];
       if (!registry || !Array.isArray(registry.packs)) return out;
@@ -885,7 +995,7 @@
       return '';
     }
 
-    function backfillFavoritesMetadata(onlyKeys) {
+    function backfillFavoritesMetadata(onlyKeys, includeReactions) {
       var filterSet = Array.isArray(onlyKeys) ? new Set(onlyKeys) : null;
       var syncChanged = false;
       var needSdk = [];
@@ -909,6 +1019,9 @@
         syncDebugHandle();
         if (state.open && state.view === 'favorites') renderPanel();
       }
+      if (includeReactions) needSdk = [...new Set(needSdk.concat(state.reactions.filter(function (k) {
+        return !backfillAttempted.has(k) && !backfillPending.has(k) && !resolveReactionItem(k).imageKey;
+      })))];
       if (!needSdk.length) return Promise.resolve();
       var callSdk = getSdkCall();
       if (!callSdk) return Promise.resolve();
@@ -930,7 +1043,7 @@
             }
           }
         });
-        var changed = false;
+        var changed = false, reactionChanged = false;
         needSdk.forEach(function (k) {
           backfillAttempted.add(k);
           var entry = Object.prototype.hasOwnProperty.call(emojisMap, k)
@@ -939,10 +1052,15 @@
           if (!entry || typeof entry !== 'object' || entry.isDeleted) return;
           var imgKey = String(entry.imageKey || entry.image_key || '').trim();
           var label = cleanLabel(entry.text || entry.i18nText || '');
+          if (imgKey && !SAFE_IMAGE_KEY.test(imgKey)) imgKey = '';
+          if (imgKey || label) {
+            reactionMetadata.set(k, { imageKey: imgKey, label: label });
+            if (state.reactions.includes(k)) reactionChanged = true;
+          }
           for (var f = 0; f < state.favorites.length; f++) {
             var item = state.favorites[f];
             if (item.key !== k) continue;
-            if (!item.imageKey && imgKey && SAFE_IMAGE_KEY.test(imgKey)) {
+            if (!item.imageKey && imgKey) {
               item.imageKey = imgKey;
               changed = true;
             }
@@ -955,10 +1073,10 @@
         if (changed) {
           saveFavoritesToStorage();
           syncDebugHandle();
-          if (state.open && state.view === 'favorites') {
-            if (panelComposing) pendingRender = true;
-            else renderPanel();
-          }
+        }
+        if (state.open && ((changed && state.view === 'favorites') || (reactionChanged && state.view === 'reactions'))) {
+          if (panelComposing) pendingRender = true;
+          else renderPanel();
         }
       }).catch(function () {
         // Transient SDK error: keep keys eligible for retry on next panel open
@@ -1042,6 +1160,64 @@
 
     function saveFavoritesToStorage(favorites) {
       return writeStorage(FAV_LS_KEY, favorites || state.favorites);
+    }
+
+    function resolveReactionItem(key) {
+      var out = { key: key, label: key, imageKey: '' };
+      function merge(item) {
+        if (!item) return false;
+        if (out.label === key) out.label = item.label || key;
+        out.imageKey = out.imageKey || item.imageKey || '';
+        return out.label !== key && out.imageKey;
+      }
+      function match(item) { return item.key === key; }
+      merge(state.favorites.find(match)) || state.catalogs.some(function (cat) {
+        return cat.kind === 'inline' && cat.items.some(function (item) { return match(item) && merge(item); });
+      }) || merge(state.recent.find(match)) || merge(reactionMetadata.get(key));
+      return out;
+    }
+
+    function saveReactionPins(next, items) {
+      var previous = items && readStorage(REACTION_LS_KEY);
+      if (!writeStorage(REACTION_LS_KEY, next)) {
+        showToast('保存贴表情失败，请检查本地存储空间');
+        return false;
+      }
+      if (items) {
+        var favorites = mergeFavorites(state.favorites, items).items;
+        if (!saveFavoritesToStorage(favorites)) {
+          try {
+            if (previous == null) window.localStorage.removeItem(REACTION_LS_KEY);
+            else writeStorage(REACTION_LS_KEY, previous);
+          } catch (e) {}
+          showToast('保存收藏失败，请检查本地存储空间');
+          return false;
+        }
+        state.favorites = favorites;
+      }
+      state.reactions = next;
+      if (items) backfillFavoritesMetadata(items.map(function (item) { return item.key; }));
+      return true;
+    }
+
+    function toggleReactionPin(key, item) {
+      if (!isReactionEligibleKey(key)) return false;
+      key = key.trim();
+      return state.reactions.includes(key) ? removeReactionPin(key) :
+        saveReactionPins(state.reactions.concat(key), [Object.assign(resolveReactionItem(key), item, { key: key })]);
+    }
+
+    function moveReactionPin(key, delta) {
+      var index = state.reactions.indexOf(key), next = index + delta;
+      if ((delta !== -1 && delta !== 1) || index < 0 || next < 0 || next >= state.reactions.length) return false;
+      var keys = state.reactions.slice();
+      keys[index] = keys[next];
+      keys[next] = key;
+      return saveReactionPins(keys);
+    }
+
+    function removeReactionPin(key) {
+      return state.reactions.includes(key) && saveReactionPins(state.reactions.filter(function (k) { return k !== key; }));
     }
 
     function favoriteKeySet() {
@@ -1303,6 +1479,7 @@
       '  padding:0;opacity:0;transition:opacity .14s,color .14s;',
       '}',
       '#' + PORTAL_ID + ' .lie-star[data-starred="true"]{color:var(--lie-yellow);opacity:1;}',
+      '#' + PORTAL_ID + ' .lie-star[aria-pressed="true"]{color:var(--lie-primary);opacity:1;}',
       '#' + PORTAL_ID + ' .lie-cell:hover .lie-star,#' + PORTAL_ID + ' .lie-star:focus-visible{opacity:1;}',
       '#' + PORTAL_ID + ' .lie-star:hover{color:var(--lie-yellow);}',
       '#' + PORTAL_ID + ' .lie-sticker{',
@@ -1356,6 +1533,11 @@
       '#' + PORTAL_ID + ' .lie-quick-save .lie-fab-star{flex:0 0 auto;}',
       '#' + PORTAL_ID + ' .lie-quick-save[data-saved="true"] .lie-fab-star{color:var(--lie-green);}',
       '#' + PORTAL_ID + ' .lie-quick-save-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      '#' + PORTAL_ID + ' .lie-react-fab{height:26px;padding:0 8px;white-space:nowrap;}',
+      '#' + PORTAL_ID + ' .lie-reaction-hint{padding:3px 12px;flex:none;background:var(--lie-surface);color:var(--lie-primary);}',
+      '#' + PORTAL_ID + ' .lie-pin{left:2px;right:auto;width:auto;min-width:17px;padding:0 3px;}',
+      '#' + PORTAL_ID + ' .lie-pin-controls{position:absolute;inset:0 0 auto;display:flex;background:var(--lie-bg);}',
+      '#' + PORTAL_ID + ' .lie-pin-controls .lie-btn{flex:1;height:18px;padding:0;}',
     ].join('\n');
 
     // ---------- React fiber bridge (read-only) ----------
@@ -1371,6 +1553,47 @@
         }
       } catch (e) {}
       return null;
+    }
+
+    function findReactionHooks(panelEl) {
+      var hooks = {}, node = fiberOf(panelEl);
+      for (var depth = 0; node && depth < 60; depth++, node = node.return) {
+        var props = node.memoizedProps || {}, instance = node.stateNode;
+        if (!hooks.onSelect && typeof props.onSelect === 'function') hooks.onSelect = props.onSelect;
+        if (!hooks.handleReactionSelect && instance && typeof instance.handleReactionSelect === 'function') {
+          hooks.handleReactionSelect = instance.handleReactionSelect.bind(instance);
+        }
+        if (!hooks.onReactionClick) hooks.onReactionClick = reactionClickHook(props) || reactionClickHook(instance && instance.props);
+      }
+      return hooks;
+    }
+
+    function reactionClickHook(props) {
+      if (!props || typeof props.onReactionClick !== 'function' || !props.messageItem) return null;
+      var click = props.onReactionClick, message = props.messageItem;
+      var from = props.location || 'main', position = props.isFromThread ? 'thread_detail_page' : 'chat_window';
+      return function (key) { return click(message, key, { createBy: 'reaction_list', from: from, actionPosition: position }); };
+    }
+
+    async function triggerReaction(key, hooks) {
+      if (!isReactionEligibleKey(key)) return false;
+      key = key.trim();
+      if (hooks === undefined) hooks = state.lastReactionHooks || findReactionHooks(findNativeReactionPanel());
+      var calls = hooks ? [hooks.onSelect, hooks.handleReactionSelect, hooks.onReactionClick] : [];
+      for (var i = 0; i < calls.length; i++) {
+        var call = calls[i];
+        if (!call) continue;
+        try {
+          var result = call(key);
+          if ((result && typeof result.then === 'function' ? await result : result) === false) return false;
+        } catch (e) { continue; }
+        var item = resolveReactionItem(key);
+        recordRecent(item);
+        showToast('已贴表情「' + item.label + '」');
+        return true;
+      }
+      showToast('请先打开目标消息的贴表情面板');
+      return false;
     }
 
     function isEditorLike(ed) {
@@ -1588,6 +1811,7 @@
     var panelEl = null;
     var toastEl = null;
     var toastTimer = null;
+    var reactFabEl, reactFabTimer, lastReactionRect, dismissedReactionPanel;
     var quickSaveEl = null;
     var quickSaveStarEl = null;
     var quickSaveTextEl = null;
@@ -1603,6 +1827,7 @@
     var gridEntries = [];
     var gridScroll;
     var gridTotal = 0;
+    var reactionDraft = '';
     var focusedIndex = -1;
     var focusScope = '';
     var previewRetries = [];
@@ -1695,6 +1920,14 @@
         e.stopPropagation();
         if (quickSaveTarget) {
           var savedKey = quickSaveTarget.key;
+          if (quickSaveTarget.reaction) {
+            if (saveReactionPins(normalizeReactionKeys(state.reactions.concat(savedKey)), [quickSaveTarget])) {
+              showToast('已收藏并加入贴表情「' + quickSaveTarget.label + '」');
+              renderPanel();
+            }
+            hideQuickSave();
+            return;
+          }
           var res = mergeFavorites(state.favorites, [quickSaveTarget]);
           if (!saveFavoritesToStorage(res.items)) {
             showToast('保存收藏失败，请检查本地存储空间');
@@ -1713,6 +1946,27 @@
       portalEl.appendChild(panelEl);
       portalEl.appendChild(quickSaveEl);
       portalEl.appendChild(toastEl);
+      reactFabEl = panelButton('', 'lie-fab lie-react-fab', function (e) {
+        e.stopPropagation();
+        if (!state.lastReactionPanel || state.open) return;
+        openOverlay('reactions', { mode: 'reaction', anchorRect: lastReactionRect, reactionHooks: state.lastReactionHooks });
+      });
+      reactFabEl.innerHTML = '<span class="lie-fab-star">★</span><span>自定义</span>';
+      reactFabEl.setAttribute('aria-label', '★ 自定义');
+      reactFabEl.addEventListener('mousedown', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      reactFabEl.addEventListener('mouseenter', function () {
+        state.reactFabHover = true;
+        clearReactionFabTimer();
+      });
+      reactFabEl.addEventListener('mouseleave', function () {
+        state.reactFabHover = false;
+        if (!findNativeReactionPanel()) hideReactionFab();
+        else trackReactionPanel();
+      });
+      portalEl.appendChild(reactFabEl);
       document.body.appendChild(portalEl);
     }
 
@@ -1793,13 +2047,15 @@
       if (show && quickSaveEl.style.visibility === 'hidden') quickSaveEl.style.visibility = '';
     }
 
-    function showQuickSave(item, x, y) {
+    function showQuickSave(item, x, y, reaction) {
       ensurePortal(); if (!quickSaveEl) return;
       bringPortalToFront(false); syncTheme(); hideQuickSave();
-      quickSaveX = +x || 0; quickSaveY = +y || 0; quickSaveTarget = item;
+      quickSaveX = +x || 0; quickSaveY = +y || 0;
+      quickSaveTarget = Object.assign({}, item, { reaction: reaction && isReactionEligibleKey(item.key) });
       var saved = state.favorites.some(function (f) { return f.key === item.key; }), label = cleanLabel(item.label) || item.key || '';
+      if (quickSaveTarget.reaction) saved = saved && state.reactions.includes(item.key);
       quickSaveStarEl.textContent = saved ? '✓' : '★';
-      quickSaveTextEl.textContent = (saved ? '已收藏「' : '收藏「') + label + '」';
+      quickSaveTextEl.textContent = quickSaveTarget.reaction && !saved ? '收藏并加入贴表情' : (saved ? '已收藏「' : '收藏「') + label + '」';
       quickSaveEl.setAttribute('data-saved', saved ? 'true' : 'false');
       var defer = !TEST_MODE && typeof window.requestAnimationFrame === 'function';
       quickSaveEl.style.visibility = defer ? 'hidden' : ''; quickSaveEl.classList.add('lie-show');
@@ -1849,6 +2105,70 @@
       return null;
     }
 
+    function findNativeReactionPanel() {
+      var panels = document.querySelectorAll('.reactionPanel__container');
+      for (var i = panels.length - 1; i >= 0; i--) {
+        var panel = panels[i], rect = panel.getBoundingClientRect();
+        if (rect.width <= 120 || rect.height <= 100) continue;
+        if (rect.left + rect.width <= 0 || rect.top + rect.height <= 0 || rect.left >= window.innerWidth || rect.top >= window.innerHeight) continue;
+        var css = window.getComputedStyle ? window.getComputedStyle(panel) : panel.style || {};
+        if (css.display !== 'none' && css.visibility !== 'hidden' && css.opacity !== '0') return panel;
+      }
+      return null;
+    }
+
+    function computeReactionFabRect(panel, isReverse, fabSize, viewport) {
+      var left = panel.right - fabSize.width - 8;
+      var top = isReverse ? panel.bottom - fabSize.height - 8 : panel.top + 6;
+      return {
+        left: Math.max(0, Math.min(viewport.width - fabSize.width, Math.round(left))),
+        top: Math.max(0, Math.min(viewport.height - fabSize.height, Math.round(top))),
+      };
+    }
+
+    function clearReactionFabTimer() {
+      if (reactFabTimer) clearTimeout(reactFabTimer);
+      reactFabTimer = 0;
+    }
+
+    function hideReactionFab(dismiss) {
+      if (dismiss && state.lastReactionPanel) dismissedReactionPanel = state.lastReactionPanel;
+      clearReactionFabTimer();
+      reactFabEl.classList.remove('lie-show');
+      state.lastReactionPanel = state.lastReactionHooks = null;
+      state.reactFabHover = false;
+      lastReactionRect = null;
+    }
+
+    function trackReactionPanel() {
+      if (state.open || state.reactFabHover) return;
+      var panel = findNativeReactionPanel();
+      if (!panel) {
+        dismissedReactionPanel = null;
+        if (state.lastReactionPanel && !reactFabTimer) reactFabTimer = setTimeout(hideReactionFab, 120);
+        return;
+      }
+      if (panel === dismissedReactionPanel) return;
+      dismissedReactionPanel = null;
+      clearReactionFabTimer();
+      var entering = state.lastReactionPanel !== panel;
+      state.lastReactionPanel = panel;
+      state.lastReactionHooks = findReactionHooks(panel);
+      lastReactionRect = panel.getBoundingClientRect();
+      if (entering) reactFabEl.classList.add('lie-show');
+      var rect = computeReactionFabRect(lastReactionRect, panel.classList.contains('positionReverse'),
+        { width: reactFabEl.offsetWidth, height: reactFabEl.offsetHeight }, { width: window.innerWidth, height: window.innerHeight });
+      Object.keys(rect).forEach(function (key) {
+        var value = rect[key] + 'px';
+        if (reactFabEl.style[key] !== value) reactFabEl.style[key] = value;
+      });
+      if (entering) {
+        bringPortalToFront(false);
+        syncTheme();
+        loadSdkOfficialCatalog();
+      }
+    }
+
     function bringPortalToFront(force) {
       if (!portalEl || !document.body || portalEl.parentNode !== document.body) return;
       if (!portalEl.nextSibling) return;
@@ -1856,12 +2176,12 @@
       document.body.appendChild(portalEl);
     }
 
-    function computeOverlayRect(nativeRect, editorRect, viewport) {
-      var vw = Math.max(320, Math.round((viewport && viewport.width) || 0));
-      var vh = Math.max(320, Math.round((viewport && viewport.height) || 0));
-      var margin = 8;
-      var maxW = Math.max(240, vw - margin * 2);
-      var maxH = Math.max(240, vh - margin * 2);
+    function computeOverlayRect(nativeRect, editorRect, viewport, fitViewport) {
+      var vw = Math.max(fitViewport ? 1 : 320, Math.round((viewport && viewport.width) || 0));
+      var vh = Math.max(fitViewport ? 1 : 320, Math.round((viewport && viewport.height) || 0));
+      var margin = fitViewport ? Math.min(8, Math.floor((Math.min(vw, vh) - 1) / 2)) : 8;
+      var maxW = vw - margin * 2;
+      var maxH = vh - margin * 2;
       var w, h, left, top;
       if (nativeRect && nativeRect.width > 0 && nativeRect.height > 0) {
         w = Math.min(maxW, Math.round(Math.max(360, nativeRect.width)));
@@ -1885,14 +2205,15 @@
 
     function positionOverlay() {
       if (!panelEl) return;
-      var nativePanel = findNativeEmojiPanel();
-      var nativeRect = nativePanel ? nativePanel.getBoundingClientRect() : null;
+      var anchor = state.panelMode === 'reaction' && state.reactionAnchorRect;
+      var nativePanel = !anchor && findNativeEmojiPanel();
+      var nativeRect = anchor || (nativePanel ? nativePanel.getBoundingClientRect() : null);
       var editorRoot = nativeRect ? null : document.querySelector('.lark__editor--chat .editor-kit-container');
       var editorRect = editorRoot ? editorRoot.getBoundingClientRect() : null;
       var rect = computeOverlayRect(nativeRect, editorRect, {
         width: window.innerWidth || 1280,
         height: window.innerHeight || 800,
-      });
+      }, Boolean(anchor));
       panelEl.style.left = rect.left + 'px';
       panelEl.style.top = rect.top + 'px';
       panelEl.style.width = rect.width + 'px';
@@ -1916,16 +2237,23 @@
       fabEl.classList.add('lie-show');
     }
 
-    function openOverlay(preferredView) {
+    function openOverlay(preferredView, options) {
       ensurePortal();
+      if (state.lastReactionPanel) hideReactionFab();
+      var reaction = options && options.mode === 'reaction';
+      state.panelMode = reaction ? 'reaction' : 'inline';
+      state.activeReactionHooks = reaction ? (options.reactionHooks || null) : null;
+      state.reactionAnchorRect = reaction ? (options.anchorRect || null) : null;
+      if (reaction && !preferredView) preferredView = 'reactions';
       bringPortalToFront(true);
       var nativePanel = findNativeEmojiPanel();
       if (nativePanel) {
         state.lastPanel = nativePanel;
         state.lastPanelHooks = findPanelHooks(nativePanel);
       }
-      if (['favorites', 'recent', 'catalog', 'market'].includes(preferredView)) {
-        if (state.view !== preferredView) {
+      if (['favorites', 'recent', 'catalog', 'market', 'reactions'].includes(preferredView)) {
+        if (reaction || state.view !== preferredView) {
+          if (preferredView === 'reactions') { state.editing = state.addingOpen = false; state.query = ''; }
           state.activeGroupId = '';
           state.marketPreview = null;
           state.shownLimit = PAGE_SIZE;
@@ -1941,12 +2269,16 @@
       if (fabEl) fabEl.classList.remove('lie-show');
       panelEl.classList.add('lie-open');
       if (state.view === 'market') refreshMarkets(false);
-      backfillFavoritesMetadata();
+      loadSdkOfficialCatalog();
+      backfillFavoritesMetadata(null, state.view === 'reactions');
       renderPanel();
     }
 
     function closeOverlay() {
       state.open = false;
+      state.panelMode = 'inline';
+      state.activeReactionHooks = null;
+      state.reactionAnchorRect = null;
       state.editing = false;
       state.addingOpen = false;
       state.settingsOpen = false;
@@ -2122,7 +2454,7 @@
       var tabs = document.createElement('div');
       tabs.className = 'lie-tabs';
 
-      [['favorites', '★ 收藏 (' + state.favorites.length + ')'], ['recent', '最近'], ['catalog', '已装词库'], ['market', '市场']].forEach(function (tab) {
+      [['favorites', '★ 收藏 (' + state.favorites.length + ')'], ['reactions', '贴表情'], ['recent', '最近'], ['catalog', '已装词库'], ['market', '市场']].forEach(function (tab) {
         var button = panelButton(tab[1], 'lie-tab', function () {
           if (state.view !== tab[0]) {
             state.editing = false;
@@ -2136,6 +2468,7 @@
           state.userSelectedTab = true;
           state.shownLimit = PAGE_SIZE;
           if (state.view === 'market') refreshMarkets(false);
+          if (state.view === 'reactions') backfillFavoritesMetadata([], true);
           renderPanel();
         });
         button.setAttribute('data-active', String(state.view === tab[0]));
@@ -2146,29 +2479,25 @@
       var actions = document.createElement('div');
       actions.className = 'lie-actions';
 
-      if (state.view === 'favorites') {
+      var reactions = state.view === 'reactions';
+      if (state.view === 'favorites' || reactions) {
         if (!state.editing) {
-          var addBtn = document.createElement('button');
-          addBtn.type = 'button';
-          addBtn.className = 'lie-btn';
-          addBtn.textContent = '+ 导入';
-          addBtn.addEventListener('click', toggleImport);
-          actions.appendChild(addBtn);
+          actions.appendChild(panelButton(reactions ? '+ 添加' : '+ 导入', 'lie-btn', reactions ? function () {
+            state.addingOpen = !state.addingOpen;
+            renderPanel();
+            if (state.addingOpen) focusTargets['reaction-draft'].focus();
+          } : toggleImport));
         }
-        if (state.favorites.length || state.groups.length || state.editing) {
-          var manageBtn = document.createElement('button');
-          manageBtn.type = 'button';
-          manageBtn.className = 'lie-btn';
-          if (state.editing) manageBtn.setAttribute('data-done', 'true');
-          manageBtn.textContent = state.editing ? '完成' : '管理';
-          manageBtn.addEventListener('click', function () {
+        if ((reactions ? state.reactions.length : state.favorites.length || state.groups.length) || state.editing) {
+          var manageBtn = panelButton(state.editing ? '完成' : '管理', 'lie-btn', function () {
             state.editing = !state.editing;
             state.addingOpen = false;
             renderPanel();
           });
+          if (state.editing) manageBtn.setAttribute('data-done', 'true');
           actions.appendChild(manageBtn);
         }
-        if (state.editing && (state.favorites.length || state.groups.length)) {
+        if (!reactions && state.editing && (state.favorites.length || state.groups.length)) {
           var expBtn = document.createElement('button');
           expBtn.type = 'button';
           expBtn.className = 'lie-btn';
@@ -2223,7 +2552,7 @@
       focusTargets.search = searchInput;
       var preview = state.view === 'market' && state.marketPreview;
       var browsing = state.view === 'market' && !preview;
-      searchInput.placeholder = browsing ? '搜索词库名称、标签、拼音或 ID…' :
+      searchInput.placeholder = browsing ? '搜索词库名称、标签、拼音或 ID…' : state.view === 'reactions' ? '搜索贴表情（中文 / 拼音 / ID）…' :
         state.view === 'recent' ? '搜索最近使用（中文 / 拼音 / ID）…' : '搜索当前分组（中文 / 拼音 / ID），切到「全部」可跨组搜索';
       searchInput.title = searchInput.placeholder;
       searchInput.value = browsing ? state.marketQuery : preview ? preview.query : state.query;
@@ -2237,6 +2566,7 @@
       });
       searchWrap.appendChild(searchInput);
       panelEl.appendChild(searchWrap);
+      if (state.panelMode === 'reaction') appendMarketText(panelEl, 'lie-hint lie-reaction-hint', '贴表情模式 · 点击直接贴到该消息');
 
       // 3. View body
       if (state.view === 'favorites') {
@@ -2245,6 +2575,8 @@
         var recent = filterFavoriteItems(state.recent, state.query);
         if (recent.length) renderEmojiGrid(recent.map(function (item) { return { item: item }; }), false, true);
         else appendMarketText(panelEl, 'lie-empty', state.query.trim() ? '没有匹配的最近表情' : '暂无最近使用的行内表情');
+      } else if (state.view === 'reactions') {
+        renderReactionsBody();
       } else if (state.view === 'catalog') {
         renderCatalogBody();
       } else {
@@ -2261,8 +2593,9 @@
       var moved = next >= 0 && next !== focusedIndex;
       if (next === -1 && gridEntries.length) next = sameScope ? Math.max(0, Math.min(focusedIndex, gridEntries.length - 1)) : 0;
       updateGridFocus(next, moved);
+      var emojiAction = state.panelMode === 'reaction' ? '贴表情' : '插入';
       var mode = gridEntries.some(function (entry) { return entry.columns === 4; }) ?
-        (gridEntries.some(function (entry) { return entry.columns === 5; }) ? '插入/复制' : '复制') : '插入';
+        (gridEntries.some(function (entry) { return entry.columns === 5; }) ? emojiAction + '/复制' : '复制') : emojiAction;
       appendMarketText(panelEl, 'lie-shortcuts', '方向键选择 · ↵ ' + mode + ' · 右键/' + shortcutMod + 'D 收藏 · ' +
         shortcutMod + '1-9 切组 · ' + shortcutMod + 'I 导入 · ' + shortcutMod + 'R 重试 · Esc 关闭');
 
@@ -2277,6 +2610,37 @@
           } catch (e) {}
         }
       }
+    }
+
+    function renderReactionsBody() {
+      if (state.addingOpen) {
+        var form = appendMarketText(panelEl, 'lie-add-form', '', 'form');
+        var input = appendMarketText(form, 'lie-add-input', '', 'input');
+        input.setAttribute('data-focus-id', 'reaction-draft');
+        focusTargets['reaction-draft'] = input;
+        input.placeholder = 'VRHeadset=VR BIGKISS=如花';
+        input.setAttribute('aria-label', '贴表情 key（可用 key=名称）');
+        input.value = reactionDraft;
+        input.addEventListener('input', function () { reactionDraft = input.value; });
+        appendMarketText(form, 'lie-add-submit', '添加', 'button').type = 'submit';
+        form.addEventListener('submit', function (e) {
+          e.preventDefault();
+          var parsed = parseKeysInput(input.value);
+          var items = parsed.entries.filter(function (item) { return isReactionEligibleKey(item.key); });
+          var hint = parsed.entries.length > items.length ? '未确认属于本企业的长数字 key 不支持贴表情，可在「收藏」中导入' :
+            parsed.imageKeys.length ? '贴纸图片不能加入贴表情' : '';
+          if (!items.length) { showToast(hint || '请至少输入一个有效的贴表情 key'); return; }
+          if (!saveReactionPins(normalizeReactionKeys(state.reactions.concat(items.map(function (item) { return item.key; }))), items)) return;
+          reactionDraft = '';
+          state.addingOpen = false;
+          state.query = '';
+          renderPanel();
+          showToast(hint ? '已加入有效表情；' + hint : '已加入贴表情并收藏');
+        });
+      }
+      var entries = state.reactions.map(resolveReactionItem).filter(function (item) { return matchEmojiQuery(item, state.query); });
+      if (entries.length) renderEmojiGrid(entries.map(function (item) { return { item: item }; }), state.editing, false);
+      else appendMarketText(panelEl, 'lie-empty', state.query.trim() ? '没有匹配的贴表情' : '暂无固定贴表情，点击「+ 添加」');
     }
 
     function renderFavoritesBody() {
@@ -2636,7 +3000,7 @@
       var isInline = cat.kind === 'inline';
       var meta = appendMarketText(panelEl, 'lie-meta', '');
       appendMarketText(meta, 'lie-hint', query.trim() ? '共 ' + matched.length + ' 个结果' :
-        isInline ? '点击直接插入 · 点星标收藏' : '点击复制贴纸图片 · ⌘V 粘贴发送', 'span');
+        isInline ? (state.panelMode === 'reaction' ? '点击贴表情' : '点击直接插入') + ' · 点星标收藏' : '点击复制贴纸图片 · ⌘V 粘贴发送', 'span');
       if (isInline && (state.activeGroupId || (preview && cat.groups.length === 1)) && matched.length) {
         meta.appendChild(panelButton('收藏本组 (' + matched.length + ')', 'lie-batch', function () {
           var res = mergeFavorites(state.favorites, matched);
@@ -2695,7 +3059,17 @@
         var img = createImgNode(item, cat, label);
         var action = function () {
           if (sticker) copyStickerImage(item, cat, img.tagName === 'IMG' ? img : null);
-          else if (!editing) insertInlineEmoji(item);
+          else if (!editing) {
+            if (state.panelMode === 'inline') insertInlineEmoji(item);
+            else if (!isReactionEligibleKey(item.key)) {
+              showToast(REACTION_NUMERIC_KEY.test(item.key) ? '跨租户自定义表情仅支持正文发送，不支持贴表情' : '该表情不支持贴表情');
+            } else {
+              var hooks = state.activeReactionHooks;
+              triggerReaction(item.key, hooks).then(function (sent) {
+                if (sent && state.panelMode === 'reaction' && state.activeReactionHooks === hooks) closeOverlay();
+              });
+            }
+          }
         };
         var pick = panelButton('', sticker ? 'lie-sticker' : 'lie-pick', function () {
           updateGridFocus(index);
@@ -2715,6 +3089,27 @@
           updateGridFocus(index);
           toggleFavorite(item);
         });
+        if (state.view === 'reactions') {
+          if (!editing) return;
+          var controls = appendMarketText(cell, 'lie-pin-controls', '', 'span');
+          var pinnedIndex = state.reactions.indexOf(item.key);
+          ['←', '→', '×'].forEach(function (label, i) {
+            var button = panelButton(label, 'lie-btn', function () {
+              if (i === 2 ? removeReactionPin(item.key) : moveReactionPin(item.key, i === 0 ? -1 : 1)) renderPanel();
+            });
+            button.title = ['左移', '右移', '移出贴表情'][i];
+            button.disabled = i === 0 ? pinnedIndex === 0 : i === 1 && pinnedIndex === state.reactions.length - 1;
+            controls.appendChild(button);
+          });
+          return;
+        }
+        if ((state.view === 'favorites' || state.view === 'catalog') && isReactionEligibleKey(item.key)) {
+          var pinned = state.reactions.includes(item.key);
+          var pin = panelButton('贴', 'lie-star lie-pin', function () { if (toggleReactionPin(item.key, item)) renderPanel(); });
+          pin.title = pinned ? '移出贴表情' : '加入贴表情';
+          pin.setAttribute('aria-pressed', String(pinned));
+          cell.appendChild(pin);
+        }
         if (editing) {
           var remove = panelButton('×', 'lie-remove', function (e) {
             e.stopPropagation();
@@ -3008,6 +3403,11 @@
       if (!data || typeof data !== 'object') return;
       if (!isLive && state.liveApplied) return;
       if (isLive) state.liveApplied = true;
+      if (!Array.isArray(readStorage(REACTION_LS_KEY))) {
+        if (Array.isArray(data.reactions)) state.reactions = normalizeReactionKeys(data.reactions);
+        else if (data.reactions === undefined) state.reactions = DEFAULT_REACTION_SEEDS.slice();
+        if (seedDigest && seedDigest !== readStorage(REACTION_SEED_DIGEST_KEY)) writeStorage(REACTION_SEED_DIGEST_KEY, seedDigest);
+      }
       if (Array.isArray(data.markets)) {
         configuredMarkets = data.markets;
         syncMarketSources();
@@ -3022,23 +3422,14 @@
         mergeInstalledCatalogs();
       }
       if (Array.isArray(data.favorites) && data.favorites.length > 0) {
-        var prevDigest = '';
-        try {
-          prevDigest = window.localStorage.getItem(SEED_DIGEST_KEY) || '';
-        } catch (e) {}
-        if (!state.favorites.length || (seedDigest && seedDigest !== prevDigest)) {
-          var merged = mergeFavorites(state.favorites, data.favorites);
-          state.favorites = merged.items;
-          saveFavoritesToStorage();
-          if (seedDigest) {
-            try {
-              window.localStorage.setItem(SEED_DIGEST_KEY, seedDigest);
-            } catch (e) {}
-          }
+        var favoritesDigest = legacyId(JSON.stringify(data.favorites));
+        if (favoritesDigest !== readStorage(SEED_DIGEST_KEY)) {
+          state.favorites = mergeFavorites(state.favorites, data.favorites).items;
+          if (saveFavoritesToStorage()) writeStorage(SEED_DIGEST_KEY, favoritesDigest);
         }
       }
       syncDebugHandle();
-      backfillFavoritesMetadata();
+      backfillFavoritesMetadata(null, state.view === 'reactions');
       if (state.open) renderPanel();
     }
 
@@ -3055,6 +3446,12 @@
 
     function bootData() {
       state.favorites = loadFavoritesFromStorage();
+      var owned = readStorage(OWNED_REACTION_LS_KEY);
+      if (Array.isArray(owned)) owned.forEach(function (key) {
+        if (typeof key === 'string' && key.length <= 128 && REACTION_NUMERIC_KEY.test(key)) sdkOwnedReactionKeys.add(key);
+      });
+      var pins = readStorage(REACTION_LS_KEY);
+      if (Array.isArray(pins)) state.reactions = normalizeReactionKeys(pins);
       state.groups = normalizeFavoriteGroups(readStorage(GROUPS_LS_KEY));
       var recent = readStorage(RECENT_LS_KEY);
       if (Array.isArray(recent)) {
@@ -3208,6 +3605,24 @@
       return { key: key, label: label || key, imageKey: imageKey };
     }
 
+    function extractReactionFromElement(target) {
+      if (!target || !target.closest || target.closest('.reactionPanel__container, .emoji-panel-body, .editor-kit-container')) return null;
+      var wrapper = target.closest('.larkw-emoji__wrapper[id]');
+      var img = target.tagName === 'IMG' ? target : wrapper && wrapper.querySelector('img');
+      var node, key;
+      for (var el = target, i = 0; el && !node && i < 25; el = el.parentElement, i++) node = fiberOf(el);
+      for (var depth = 0; node && depth < 25; node = node.return, depth++) {
+        var host = node.stateNode;
+        if (!img && host && host.querySelector) img = host.querySelector('img');
+        var props = node.memoizedProps;
+        if (props && typeof props.reactionType === 'string' && INLINE_KEY.test(props.reactionType)) { key = props.reactionType; break; }
+      }
+      if (!key || !INLINE_KEY.test(key) || IMAGE_ASSET_KEY.test(key)) return null;
+      var item = resolveReactionItem(key);
+      return { key: key, label: (img && cleanLabel(img.getAttribute('alt') || img.getAttribute('title'))) || item.label,
+        imageKey: (img && extractImageKeyFromSrc(img.getAttribute('src') || img.currentSrc)) || item.imageKey };
+    }
+
     function handlePanelKey(e) {
       var key = String(e.key || '').toLowerCase();
       var inside = panelEl.contains(e.target) || panelEl.contains(document.activeElement);
@@ -3290,6 +3705,7 @@
           if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
           var key = String(e.key || '').toLowerCase();
           if ((key === 'escape' || key === 'esc' || e.keyCode === 27) && quickSaveEl && quickSaveEl.classList.contains('lie-show')) hideQuickSave();
+          if ((key === 'escape' || key === 'esc' || e.keyCode === 27) && state.lastReactionPanel) hideReactionFab(true);
           if (e.altKey && e.shiftKey && (e.code === 'KeyE' || e.key === 'E' || e.key === 'e')) {
             e.preventDefault();
             e.stopPropagation();
@@ -3310,6 +3726,7 @@
           if (quickSaveEl && quickSaveEl.classList.contains('lie-show') && !quickSaveEl.contains(e.target)) {
             hideQuickSave();
           }
+          if (state.lastReactionPanel && !reactFabEl.contains(e.target)) hideReactionFab(true);
           if (state.open && panelEl && !panelEl.contains(e.target) && (!fabEl || !fabEl.contains(e.target))) {
             closeOverlay();
           }
@@ -3317,20 +3734,19 @@
         true
       );
 
-      // Right-click on any rendered inline emoji in chat offers 1-click quick-save pill
       document.addEventListener(
         'contextmenu',
         function (e) {
-          if (panelEl && panelEl.contains(e.target)) return;
-          var item = extractEmojiFromElement(e.target);
-          if (item) {
-            showQuickSave(item, e.clientX, e.clientY);
-          }
+          if (quickSaveInPortal(e.target)) return;
+          var reaction = extractReactionFromElement(e.target);
+          var item = reaction || extractEmojiFromElement(e.target);
+          if (item) showQuickSave(item, e.clientX, e.clientY, Boolean(reaction));
         },
         true
       );
 
       document.addEventListener('scroll', function (e) {
+        if (state.lastReactionPanel) hideReactionFab(true);
         if (!quickSaveEl || !quickSaveEl.classList.contains('lie-show')) return;
         var t = e && e.target;
         if (quickSaveInPortal(t)) return;
@@ -3340,6 +3756,7 @@
 
       // Periodic lightweight sync with native .emoji-panel visibility & position
       function tick() {
+        trackReactionPanel();
         var nativePanel = findNativeEmojiPanel();
         if (nativePanel) {
           state.lastPanel = nativePanel;
@@ -3353,6 +3770,7 @@
           }
         } else {
           if (fabEl) fabEl.classList.remove('lie-show');
+          if (state.open && state.panelMode === 'reaction') positionOverlay();
         }
       }
 
@@ -3360,6 +3778,23 @@
         setInterval(tick, 220);
         window.addEventListener('resize', tick);
       }
+      var reactionFramePending = false;
+      if (window.MutationObserver) new window.MutationObserver(function (records) {
+        if (state.open || state.reactFabHover || reactionFramePending || !records.some(function (record) {
+          var target = record.target;
+          if (quickSaveInPortal(target)) return false;
+          var tracked = state.lastReactionPanel || dismissedReactionPanel;
+          return record.type !== 'attributes' || target.classList.contains('reactionPanel__container') ||
+            (tracked && target.contains(tracked));
+        })) return;
+        reactionFramePending = true;
+        var update = function () {
+          reactionFramePending = false;
+          trackReactionPanel();
+        };
+        if (window.requestAnimationFrame) window.requestAnimationFrame(update);
+        else Promise.resolve().then(update);
+      }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
       return { tick: tick };
     }
 
@@ -3383,9 +3818,11 @@
         renderPanel: renderPanel,
       };
       syncDebugHandle();
+      loadSdkOfficialCatalog();
     }
 
     window.__LARK_INLINE_EMOJI_UTILS__ = {
+      buildSdkOfficialCatalog: buildSdkOfficialCatalog,
       parseEmojiImportInput: parseEmojiImportInput,
       matchEmojiQuery: matchEmojiQuery,
       normalizeRemoteCatalog: normalizeRemoteCatalog,
@@ -3396,6 +3833,13 @@
       window.__testHooks = {
         computeQuickSaveRect: computeQuickSaveRect,
         findNativeContextMenu: findNativeContextMenu,
+        findNativeReactionPanel: findNativeReactionPanel,
+        findReactionHooks: findReactionHooks,
+        triggerReaction: triggerReaction,
+        toggleReactionPin: toggleReactionPin,
+        moveReactionPin: moveReactionPin,
+        removeReactionPin: removeReactionPin,
+        resolveReactionItem: resolveReactionItem,
       };
       window.__LARK_INLINE_EMOJI_START__ = start;
       Object.assign(window.__LARK_INLINE_EMOJI_UTILS__, {
@@ -3408,6 +3852,10 @@
         filterCatalogItems: filterCatalogItems,
         extractImageKeyFromSrc: extractImageKeyFromSrc,
         extractEmojiFromElement: extractEmojiFromElement,
+        extractReactionFromElement: extractReactionFromElement,
+        isReactionEligibleKey: isReactionEligibleKey,
+        normalizeReactionKeys: normalizeReactionKeys,
+        computeReactionFabRect: computeReactionFabRect,
         computeOverlayRect: computeOverlayRect,
       });
       return;

@@ -1,0 +1,111 @@
+{
+  "id": "official-hidden",
+  "name": "官方隐藏",
+  "kind": "inline",
+  "order": 5,
+  "reactionCdnBase": "https://sf3-cn.feishucdn.com/obj/lark-reaction-cn/",
+  "groups": [
+    {
+      "id": "hidden-official",
+      "name": "隐藏官方",
+      "items": [
+        {
+          "key": "VRHeadset",
+          "label": "VR",
+          "imageKey": "emoji_vrheadset_v2.png"
+        },
+        {
+          "key": "BIGKISS",
+          "label": "如花",
+          "imageKey": "emoji_bigkiss.png"
+        },
+        {
+          "key": "DULLSTARE",
+          "label": "凝视",
+          "imageKey": "emoji_dullstare.png"
+        },
+        {
+          "key": "DONNOTGO",
+          "label": "紫薇别走",
+          "imageKey": "emoji_donnotgo.png"
+        },
+        {
+          "key": "EATING",
+          "label": "吃瓜群众",
+          "imageKey": "emoji_eating.png"
+        },
+        {
+          "key": "AINailedIt",
+          "label": "AI答对了",
+          "imageKey": "emoji_ai_nailed_it_en_v3.png"
+        },
+        {
+          "key": "GeneralVacation",
+          "label": "休假",
+          "imageKey": "emoji_onleavestatus.png"
+        },
+        {
+          "key": "2021",
+          "label": "2021年",
+          "imageKey": "emoji_balloon_v2.png"
+        },
+        {
+          "key": "2022",
+          "label": "2022年",
+          "imageKey": "emoji_twentytwentytwo.png"
+        },
+        {
+          "key": "2023",
+          "label": "2023",
+          "imageKey": "emoji_2023_v4.png"
+        },
+        {
+          "key": "2024",
+          "label": "2024",
+          "imageKey": "emoji_2024_v1.png"
+        },
+        {
+          "key": "2025",
+          "label": "2025",
+          "imageKey": "emoji_2025_v1.png"
+        },
+        {
+          "key": "2026",
+          "label": "2026",
+          "imageKey": "emoji_2026_v1.png"
+        }
+      ]
+    },
+    {
+      "id": "high-frequency",
+      "name": "高频易漏与价值观",
+      "items": [
+        {
+          "key": "XRHeadset",
+          "label": "XR",
+          "imageKey": "emoji_xrheadset_v1.png"
+        },
+        {
+          "key": "2027",
+          "label": "2027",
+          "imageKey": "emoji_2027_v1.png"
+        },
+        {
+          "key": "KISS",
+          "label": "亲亲",
+          "imageKey": "emoji_kiss.png"
+        },
+        {
+          "key": "Reliable",
+          "label": "有担当可信赖",
+          "imageKey": "emoji_bereliableandtakeownership_en.png"
+        },
+        {
+          "key": "Patient",
+          "label": "谋远大有耐心",
+          "imageKey": "emoji_bepatientandthinklongterm_en.png"
+        }
+      ]
+    }
+  ]
+}

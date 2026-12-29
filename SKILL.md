@@ -1,6 +1,6 @@
 ---
 name: lark-inline-emoji
-description: Install, configure, update, verify, recover after Lark auto-updates, or uninstall the lark-inline-emoji plugin for macOS Lark / Feishu Desktop. Use when a user asks an AI agent to set up inline emoji (tag=10) favorites or local emoji/sticker catalogs in official Lark / Feishu Desktop, coexist with lark-emoji-kit, recover plugins after a Lark update, or troubleshoot "Page error" / macOS App Management TCC permissions.
+description: Install, configure, update, verify, recover after Lark auto-updates, or uninstall the lark-inline-emoji plugin for macOS Lark / Feishu Desktop. Use when a user asks an AI agent to set up inline emoji (tag=10) favorites, custom message reactions (including hidden official/tenant emojis), or local emoji/sticker catalogs in official Lark / Feishu Desktop, coexist with lark-emoji-kit, recover plugins after a Lark update, or troubleshoot "Page error" / macOS App Management TCC permissions.
 ---
 
 # lark-inline-emoji (AI Agent Playbook)
@@ -17,9 +17,9 @@ This skill guides an AI coding agent through installing and maintaining **lark-i
    - Check authorized executables first with `tccutil list -s SystemPolicyAppBundles`.
    - If the current agent session lacks permission, either trigger an already-authorized LaunchAgent (`watch.py` automatically picks an authorized `python3` from `tccutil`) or ask the user to run the single install command once in their local GUI Terminal (which pops the native macOS consent dialog).
 4. **Respect the `640 KiB` preload size ceiling**: Lark Desktop's `ShellAPI` preload loader truncates `lark-api-injected.js` at `704 KiB` (`0xB0000` = `720,896` bytes), causing V8 `SyntaxError` and "Page error" ("提示页面异常").
-   - Always use `tools/catalog_builder.py` (keeps embedded base64 `<= 48 KiB` while writing full catalogs to `~/.lark-inline-emoji/live-data.json`) and `tools/asar_patch.py` (enforces `MAX_INJECTED_JS_BYTES = 655,360` bytes).
+   - Always use `tools/catalog_builder.py` (keeps embedded base64 `<= 8 KiB` while writing full catalogs and reaction seeds to `~/.lark-inline-emoji/live-data.json`) and `tools/asar_patch.py` (compacts injected JS and enforces `MAX_INJECTED_JS_BYTES = 655,360` bytes).
    - Never manually inline large sticker catalogs into `lark-api-injected.js`.
-5. **Keep personal & private data outside Git**: Store user favorites and catalog JSONs exclusively under `~/.lark-inline-emoji/` (`favorites.json`, `catalogs/*.json`). Never commit them into this repository.
+5. **Keep personal & private data outside Git**: Store user favorites, reaction seeds, and catalog JSONs exclusively under `~/.lark-inline-emoji/` (`favorites.json`, `reactions.json`, `catalogs/*.json`). Never commit them into this repository.
 6. **Respect Feishu's two emoji systems**:
    - **Inline emojis (`tag=10`)**: numeric or short string keys (e.g. `DULLSTARE`, `7000000000000000001`). Insertable multiple times inline with text; supported in Favorites and `kind: "inline"` catalogs.
    - **Stickers**: `v2_` / `v3_` / `img_` image keys or image filenames. Only belong in `kind: "sticker-image"` catalogs (copied as PNG for `⌘V` paste); never add them as inline favorite keys.
@@ -63,7 +63,7 @@ If step 3 fails with `Permission denied` / `Operation not permitted`:
 
 Before importing a user-supplied JSON file, verify whether its items are inline keys (`kind: "inline"`) or image keys (`kind: "sticker-image"`). See `examples/inline-catalog.example.json` and `examples/sticker-catalog.example.json`.
 
-In v0.3.0 the tabs are `★ 收藏`, `已装词库`, and `市场`. In Favorites, use `+ 导入` and paste rich emoji content from Feishu Docs, Wiki or chats, or paste TSV/CSV/Markdown tables, JSON, or plain keys. For tables, prefer `label`, `key`, and `imageKey` headers. A full catalog can also be saved to `已装词库` via `导入为本地词库` without reinstalling the plugin.
+In v0.5.2 the tabs are `★ 收藏`, `贴表情`, `最近`, `已装词库`, and `市场`. Opening a message's native Reaction panel displays a corner `★ 自定义` pill that opens the overlay in reaction mode (sending eligible clicks directly as message reactions via Feishu's native React callback, while composer entry remains inline insert mode). The plugin also loads the full visible official & own-tenant hidden emoji catalog via Feishu Desktop SDK (`GetEmojisRequest` + `GetEmojiPanelRequest`), falling back offline to the bundled 18-item `examples/official-hidden-emojis.json`. In Favorites, use `+ 导入` and paste rich emoji content from Feishu Docs, Wiki or chats, or paste TSV/CSV/Markdown tables, JSON, or plain keys. For tables, prefer `label`, `key`, and `imageKey` headers. A full catalog can also be saved to `已装词库` via `导入为本地词库` without reinstalling the plugin.
 
 ```bash
 cd ~/.local/src/lark-inline-emoji
@@ -166,7 +166,7 @@ rm -f ~/.local/bin/lark-reinject
 |---|---|---|
 | macOS dialog `"“飞书”已损坏，无法打开"` / `"Lark is damaged and can't be opened"` (citing Chrome/Safari download OR `"downloaded on an unknown date"`) | Either `/Applications/Lark.app` carries `com.apple.quarantine`, OR a background watcher patched `lark-api.asar` on a freshly updated Lark build before its first launch (`syspolicyd` full `BundleIntegrity` scan) | Do NOT trash or reinstall Lark. Run in local terminal: 1) `python3 ~/.lark-inline-emoji/app/tools/install.py --uninstall-watcher`, 2) `xattr -dr com.apple.quarantine /Applications/Lark.app` (with `sudo` if root-owned), 3) `python3 ~/.lark-inline-emoji/app/tools/install.py --uninstall --no-restart`, 4) `codesign --verify --deep --strict /Applications/Lark.app && open -a /Applications/Lark.app`. If deep verify passes (`valid on disk`) yet launch still hits a cached `syspolicyd` rejection, reboot macOS (or APFS-clone replace `/Applications/Lark.app` to refresh inode and re-register LaunchServices), open unpatched Lark once, then re-inject. |
 | `Permission denied` / `Operation not permitted` writing `lark-api.asar` | macOS App Management TCC blocked remote/unauthorized process | Run `lark-reinject` or `python3 tools/install.py --reapply-all` in a local GUI Terminal granted **System Settings → Privacy & Security → App Management** |
-| Lark shows "提示页面异常" / "Page error" after patching | `lark-api-injected.js` exceeded Lark's `704 KiB` (`0xB0000`) preload ceiling | Update to `v0.2.0+` and re-run `lark-reinject` (bounds embedded payload to `<= 48 KiB` and enforces `640 KiB` max total size) |
+| Lark shows "提示页面异常" / "Page error" after patching | `lark-api-injected.js` exceeded Lark's `704 KiB` (`0xB0000`) preload ceiling | Update to `v0.5.2+` and re-run `lark-reinject` (compacts injected JS, bounds embedded payload to `<= 8 KiB`, and enforces `640 KiB` max total size) |
 | Plugin disappears after Lark restart | Lark auto-updated and replaced `lark-api.asar` | Let the updated unpatched Lark open once normally first, then run `lark-reinject` (or ask AI to re-inject) |
 | Key rejected when adding favorite | Key starts with `v2_`, `v3_`, or `img_` (sticker image key, not inline emoji key) | Put sticker keys in a `kind: "sticker-image"` catalog JSON instead of inline Favorites |
 | Tests / local verification | Verify patcher & in-app logic before installing | Run `npm test` (`python3 -m unittest` + `node --test`) |

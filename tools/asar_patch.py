@@ -171,6 +171,21 @@ def _strip_embedded_data_gz(data_js):
     return ''.join(kept)
 
 
+def compact_injected_js(src_bytes):
+    lines = []
+    continued = False
+    for line in src_bytes.splitlines():
+        if continued:
+            lines.append(line)
+        else:
+            stripped = line.strip()
+            if not stripped or stripped.startswith(b'//'):
+                continue
+            lines.append(stripped)
+        continued = (len(line) - len(line.rstrip(b'\\'))) % 2 == 1
+    return b'\n'.join(lines)
+
+
 def build_injection(feature_js_path, data_js_path=None, strip_embedded_data=False):
     chunks = []
     if data_js_path and os.path.isfile(data_js_path):
@@ -178,23 +193,24 @@ def build_injection(feature_js_path, data_js_path=None, strip_embedded_data=Fals
             data_src = f.read()
         if strip_embedded_data:
             data_src = _strip_embedded_data_gz(data_src)
-        if data_src.strip():
-            chunks.append(data_src)
+        data_bytes = compact_injected_js(data_src.encode('utf-8'))
+        if data_bytes:
+            chunks.append(data_bytes)
     if not os.path.isfile(feature_js_path):
         raise SystemExit('missing feature script: ' + feature_js_path)
-    with open(feature_js_path, 'r', encoding='utf-8') as f:
-        chunks.append(f.read())
-    payload = '\n;\n'.join(chunks)
+    with open(feature_js_path, 'rb') as f:
+        chunks.append(compact_injected_js(f.read()))
+    payload = b'\n;\n'.join(chunks)
     wrapped = (
-        ';(function () {\n'
-        '  try {\n'
+        b';(function () {\n'
+        b'  try {\n'
         + payload +
-        '\n  } catch (e) {\n'
-        '    try { console.error("[lark-inline-emoji]", e); } catch (_) {}\n'
-        '  }\n'
-        '})();\n'
+        b'\n  } catch (e) {\n'
+        b'    try { console.error("[lark-inline-emoji]", e); } catch (_) {}\n'
+        b'  }\n'
+        b'})();\n'
     )
-    return MARKER_START + b'\n' + wrapped.encode('utf-8') + MARKER_END
+    return MARKER_START + b'\n' + wrapped + MARKER_END
 
 
 def _get_darwin_libc():

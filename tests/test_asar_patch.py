@@ -1,5 +1,8 @@
+import base64
+import gzip
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -15,6 +18,36 @@ sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import asar_patch
 import catalog_builder
 import market_builder
+
+EXPECTED_OFFICIAL_HIDDEN = {
+    '2021': ('2021年', 'emoji_balloon_v2.png'),
+    '2022': ('2022年', 'emoji_twentytwentytwo.png'),
+    '2023': ('2023', 'emoji_2023_v4.png'),
+    '2024': ('2024', 'emoji_2024_v1.png'),
+    '2025': ('2025', 'emoji_2025_v1.png'),
+    '2026': ('2026', 'emoji_2026_v1.png'),
+    '2027': ('2027', 'emoji_2027_v1.png'),
+    'AINailedIt': ('AI答对了', 'emoji_ai_nailed_it_en_v3.png'),
+    'BIGKISS': ('如花', 'emoji_bigkiss.png'),
+    'DONNOTGO': ('紫薇别走', 'emoji_donnotgo.png'),
+    'DULLSTARE': ('凝视', 'emoji_dullstare.png'),
+    'EATING': ('吃瓜群众', 'emoji_eating.png'),
+    'GeneralVacation': ('休假', 'emoji_onleavestatus.png'),
+    'KISS': ('亲亲', 'emoji_kiss.png'),
+    'Patient': ('谋远大有耐心', 'emoji_bepatientandthinklongterm_en.png'),
+    'Reliable': ('有担当可信赖', 'emoji_bereliableandtakeownership_en.png'),
+    'VRHeadset': ('VR', 'emoji_vrheadset_v2.png'),
+    'XRHeadset': ('XR', 'emoji_xrheadset_v1.png'),
+}
+
+
+def embedded_bundle_payload(js_path):
+    with open(js_path, encoding='utf-8') as f:
+        js = f.read()
+    match = re.search(r'window\.__LARK_INLINE_EMOJI_DATA_GZ__="([A-Za-z0-9+/=]+)";', js)
+    if not match:
+        return None
+    return json.loads(gzip.decompress(base64.b64decode(match.group(1))).decode('utf-8'))
 
 
 def make_fake_lark_app(base_dir, initial_js=b'console.log("pristine");\n'):
@@ -148,9 +181,8 @@ class AsarPatchTests(unittest.TestCase):
 
         info = catalog_builder.build_bundle(self.kit_home, allow_network=False)
         self.assertEqual(info['favoritesCount'], 1)
-        self.assertEqual(len(info['catalogs']), 2)
-        self.assertEqual(info['catalogs'][0]['count'], 1)
-        self.assertEqual(info['catalogs'][1]['count'], 2)
+        self.assertEqual([c['id'] for c in info['catalogs']], ['sample-inline', 'sample-stickers', 'official-hidden'])
+        self.assertEqual([c['count'] for c in info['catalogs']], [1, 2, 18])
         self.assertTrue(os.path.isfile(info['jsPath']))
         with open(info['jsPath'], encoding='utf-8') as f:
             js = f.read()
@@ -179,6 +211,157 @@ class AsarPatchTests(unittest.TestCase):
         self.assertIsNotNone(rem)
         self.assertEqual(len(rem['items']), 2)
         self.assertTrue(rem['groups'][0]['name'].endswith('…'))
+
+    def test_compact_injected_js_preserves_urls_regex_and_markers(self):
+        src = (
+            b'  // remove this full-line comment\n'
+            b'\n'
+            b'    var httpsUrl = "https://example.com/a"; // keep trailing comment\n'
+            b'  var nativeUrl = "native-resource://sdk/image?key=emoji_plusone.png";\n'
+            b'  var fileUrl = "file:///tmp/live.json";\n'
+            b'  var re = /https?:\\/\\/[^/]+/i;\n'
+            b'  /* LARK_INLINE_EMOJI_START */\n'
+            b'  /* LARK_INLINE_EMOJI_END */\n'
+        )
+        out = asar_patch.compact_injected_js(src)
+        self.assertNotIn(b'remove this', out)
+        self.assertNotIn(b'\n  ', out)
+        self.assertIn(b'var httpsUrl = "https://example.com/a"; // keep trailing comment', out)
+        self.assertIn(b'var nativeUrl = "native-resource://sdk/image?key=emoji_plusone.png";', out)
+        self.assertIn(b'var fileUrl = "file:///tmp/live.json";', out)
+        self.assertIn(b'var re = /https?:\\/\\/[^/]+/i;', out)
+        self.assertIn(asar_patch.MARKER_START, out)
+        self.assertIn(b'/* LARK_INLINE_EMOJI_END */', out)
+
+    def test_compact_injected_js_real_source_passes_node_check_and_shrinks(self):
+        raw = Path(self.feature_js).read_bytes()
+        compacted = asar_patch.compact_injected_js(raw)
+        self.assertLessEqual(len(compacted), len(raw) - 20 * 1024)
+        injection = asar_patch.build_injection(self.feature_js)
+        self.assertTrue(injection.startswith(asar_patch.MARKER_START + b'\n'))
+        self.assertTrue(injection.endswith(asar_patch.MARKER_END))
+        self.assertLessEqual(len(injection), len(raw) - 20 * 1024)
+        node = shutil.which('node')
+        self.assertIsNotNone(node, 'node is required for compacted JS syntax check')
+        with tempfile.TemporaryDirectory(prefix='lie-node-check-') as td:
+            path = os.path.join(td, 'compacted.js')
+            with open(path, 'wb') as f:
+                f.write(compacted)
+            res = subprocess.run([node, '--check', path], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_compact_injected_js_preserves_backslash_continuations(self):
+        src = (b'  const url = "https:\\\r\n'
+               b'//example.com/\\\n'
+               b'  path";  \n'
+               b'  // drop this comment\n'
+               b'  const slash = `\\\\\n'
+               b'  template`;\n')
+        out = asar_patch.compact_injected_js(src)
+        self.assertIn(b'\n//example.com/\\\n  path";  \n', out)
+        self.assertNotIn(b'drop this comment', out)
+        self.assertIn(b'\ntemplate`;', out)
+        result = subprocess.run(['node', '--check'], input=out, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_official_hidden_catalog_and_reactions_bundle(self):
+        path = os.path.join(ROOT, 'examples', 'official-hidden-emojis.json')
+        with open(path, encoding='utf-8') as f:
+            raw = json.load(f)
+        self.assertEqual(raw['id'], 'official-hidden')
+        self.assertEqual(raw['name'], '官方隐藏')
+        self.assertEqual(raw['kind'], 'inline')
+        self.assertEqual(raw['order'], 5)
+        self.assertEqual(raw['reactionCdnBase'], 'https://sf3-cn.feishucdn.com/obj/lark-reaction-cn/')
+        self.assertEqual([(g['name'], len(g['items'])) for g in raw['groups']], [('隐藏官方', 13), ('高频易漏与价值观', 5)])
+        actual = {}
+        for group in raw['groups']:
+            for item in group['items']:
+                self.assertNotIn(item['key'], actual)
+                actual[item['key']] = (item['label'], item['imageKey'])
+        self.assertEqual(actual, EXPECTED_OFFICIAL_HIDDEN)
+        self.assertEqual(len(actual), 18)
+        self.assertEqual(catalog_builder.MAX_EMBED_B64_BYTES, 8 * 1024)
+
+        info = catalog_builder.build_bundle(self.kit_home, allow_network=False)
+        with open(info['liveJson'], encoding='utf-8') as f:
+            live = json.load(f)
+        official = [c for c in live['catalogs'] if c['id'] == 'official-hidden']
+        self.assertEqual(len(official), 1)
+        self.assertEqual(official[0]['name'], '官方隐藏')
+        self.assertEqual(official[0]['order'], 5)
+        self.assertEqual(official[0]['reactionCdnBase'], raw['reactionCdnBase'])
+        self.assertEqual([g['name'] for g in official[0]['groups']], ['隐藏官方', '高频易漏与价值观'])
+        self.assertEqual(len(official[0]['items']), 18)
+        self.assertEqual(live['reactions'], ['VRHeadset', 'XRHeadset', 'BIGKISS', 'DULLSTARE'])
+        embedded = embedded_bundle_payload(info['jsPath'])
+        self.assertIsNotNone(embedded)
+        self.assertEqual(embedded['reactions'], ['VRHeadset', 'XRHeadset', 'BIGKISS', 'DULLSTARE'])
+        self.assertIn('official-hidden', [c['id'] for c in embedded['catalogs']])
+
+    def test_builtin_official_hidden_does_not_override_user_catalog(self):
+        cats_dir = os.path.join(self.kit_home, 'catalogs')
+        os.makedirs(cats_dir, exist_ok=True)
+        with open(os.path.join(cats_dir, 'official-hidden.json'), 'w', encoding='utf-8') as f:
+            json.dump({
+                'id': 'official-hidden',
+                'name': 'My Official Hidden',
+                'kind': 'inline',
+                'order': 1,
+                'groups': [{'id': 'mine', 'name': 'Mine', 'items': [{'key': 'CUSTOM', 'label': 'Mine'}]}],
+            }, f)
+        info = catalog_builder.build_bundle(self.kit_home, allow_network=False)
+        with open(info['liveJson'], encoding='utf-8') as f:
+            live = json.load(f)
+        official = [c for c in live['catalogs'] if c['id'] == 'official-hidden']
+        self.assertEqual(len(official), 1)
+        self.assertEqual(official[0]['name'], 'My Official Hidden')
+        self.assertEqual(official[0]['items'], [['CUSTOM', 'Mine', '', 0]])
+
+    def test_reaction_seeds_support_array_items_keys_and_filter_invalid(self):
+        path = os.path.join(self.kit_home, 'reactions.json')
+        cases = [
+            (
+                ['VRHeadset', '', 'v2_bad', 'v3_bad', 'img_bad', 'bad.png', 'bad.jpeg', 'bad.webp',
+                 '7000000000000000001', '1234567890', '123456789', 'A' * 129, 'DULLSTARE', 'VRHeadset', ' +1 '],
+                ['VRHeadset', '123456789', 'DULLSTARE', '+1'],
+            ),
+            ({'items': ['BIGKISS', 'v2_skip', {'key': 'Done'}, None]}, ['BIGKISS', 'Done']),
+            ({'keys': ['VRHeadset', 'img_skip', '  ', 'Salute']}, ['VRHeadset', 'Salute']),
+            ([], []),
+        ]
+        for payload, expected in cases:
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(payload, f)
+            info = catalog_builder.build_bundle(self.kit_home, allow_network=False)
+            with open(info['liveJson'], encoding='utf-8') as f:
+                live = json.load(f)
+            self.assertEqual(live['reactions'], expected)
+            embedded = embedded_bundle_payload(info['jsPath'])
+            self.assertIsNotNone(embedded)
+            self.assertEqual(embedded['reactions'], expected)
+
+    def test_sync_app_files_copies_official_hidden_catalog(self):
+        import importlib.util
+        import install
+        install.sync_app_files(self.kit_home)
+        src = os.path.join(ROOT, 'examples', 'official-hidden-emojis.json')
+        dst = os.path.join(self.kit_home, 'app', 'examples', 'official-hidden-emojis.json')
+        self.assertTrue(os.path.isfile(dst))
+        with open(src, 'rb') as f1, open(dst, 'rb') as f2:
+            self.assertEqual(f1.read(), f2.read())
+
+        spec = importlib.util.spec_from_file_location(
+            'installed_catalog_builder',
+            os.path.join(self.kit_home, 'app', 'tools', 'catalog_builder.py'),
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.official_hidden_catalog_path(self.kit_home), dst)
+        info = mod.build_bundle(self.kit_home, allow_network=False)
+        with open(info['liveJson'], encoding='utf-8') as f:
+            live = json.load(f)
+        self.assertIn('official-hidden', [c['id'] for c in live['catalogs']])
 
 
 if __name__ == '__main__':
@@ -222,7 +405,8 @@ class WatcherAndCliTests(unittest.TestCase):
         app, _ = make_fake_lark_app(self.tmp)
         base = Path(self.tmp)
         files = {
-            'sample.tsv': '名称\tkey\timageKey\n凝视\tDULLSTARE\temoji_dullstare.png\n',
+            'sample.tsv': ('名称\tkey\timageKey\n赞\t+1\temoji_plusone.png\n新年\t2026\temoji_2026_v1.png\n'
+                           '如花\tBIGKISS\temoji_bigkiss.png\n图片\tv3_bad\tv3_bad\n'),
             'sample-csv.csv': 'key,label,imageKey\nWAVE,"Hi, Cat",v3_cat\n',
             'sample-md.md': '| 思考猫 | 7000000000000000001 | img_cat |\n| --- | --- | --- |\n',
         }
@@ -233,12 +417,16 @@ class WatcherAndCliTests(unittest.TestCase):
         self.run_installer(*args)
         home = Path(self.kit_home)
         cats = json.loads((home / 'live-data.json').read_text())['catalogs']
-        self.assertEqual({cat['id']: cat['items'] for cat in cats}, {
-            'sample': [['DULLSTARE', '凝视', 'emoji_dullstare.png', 0]],
+        by_id = {cat['id']: cat['items'] for cat in cats}
+        self.assertEqual({k: by_id[k] for k in ('sample', 'sample-csv', 'sample-md')}, {
+            'sample': [['+1', '赞', 'emoji_plusone.png', 0], ['2026', '新年', 'emoji_2026_v1.png', 0],
+                       ['BIGKISS', '如花', 'emoji_bigkiss.png', 0]],
             'sample-csv': [['WAVE', 'Hi, Cat', 'v3_cat', 0]],
             'sample-md': [['7000000000000000001', '思考猫', 'img_cat', 0]],
         })
+        self.assertEqual(len(by_id['official-hidden']), 18)
         self.assertTrue((home / 'app/tools/market_builder.py').is_file())
+        self.assertTrue((home / 'app/examples/official-hidden-emojis.json').is_file())
 
     def test_static_market_shards_preserve_groups_reindex_and_use_cached_legacy_data(self):
         base = Path(self.tmp)
@@ -397,9 +585,10 @@ class WatcherAndCliTests(unittest.TestCase):
             self.assertEqual(f.read(), before_bytes)
         with open(os.path.join(self.kit_home, 'live-data.json'), 'r', encoding='utf-8') as f:
             live = json.load(f)
-        self.assertEqual(len(live['catalogs']), 1)
-        self.assertEqual(live['catalogs'][0]['kind'], 'sticker-image')
-        self.assertEqual(live['catalogs'][0]['items'][0][0], 'v2_abc123g')
+        self.assertEqual(len(live['catalogs']), 2)
+        remote = next(c for c in live['catalogs'] if c['id'] != 'official-hidden')
+        self.assertEqual(remote['kind'], 'sticker-image')
+        self.assertEqual(remote['items'][0][0], 'v2_abc123g')
 
         with mock.patch.object(sys, 'argv', ['install.py', '--app', app, '--kit-home', self.kit_home,
                                              '--data-only', '--add-catalog', 'http://insecure.example.com/emojis.json']):
@@ -453,12 +642,14 @@ class WatcherAndCliTests(unittest.TestCase):
                 'groups': [{'id': 'big', 'name': 'Big', 'items': big_items}],
             }, f)
         info = catalog_builder.build_bundle(self.kit_home, allow_network=False, max_embed_b64_bytes=4096)
-        self.assertEqual(info['embeddedCatalogs'], ['small-inline'])
+        self.assertIn('small-inline', info['embeddedCatalogs'])
+        self.assertNotIn('huge-stickers', info['embeddedCatalogs'])
         self.assertLessEqual(info['embeddedB64Bytes'], 4096)
         with open(info['liveJson'], 'r', encoding='utf-8') as f:
             live = json.load(f)
-        self.assertEqual([c['id'] for c in live['catalogs']], ['small-inline', 'huge-stickers'])
-        self.assertEqual(len(live['catalogs'][1]['items']), 1500)
+        self.assertEqual([c['id'] for c in live['catalogs']], ['official-hidden', 'small-inline', 'huge-stickers'])
+        huge = next(c for c in live['catalogs'] if c['id'] == 'huge-stickers')
+        self.assertEqual(len(huge['items']), 1500)
 
     def test_asar_patch_enforces_size_guardrail_and_strips_embedded_fallback(self):
         app, asar_path = make_fake_lark_app(self.tmp, b'/* base */' + (b'x' * 50000))

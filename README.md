@@ -1,7 +1,7 @@
 # lark-inline-emoji
 
-> macOS 飞书 / Lark 桌面端 **行内小表情（`tag=10`）收藏与本地素材库** 插件。  
-> Personal **inline emoji (`tag=10`) favorites** & **local material library** plugin for **Lark / Feishu Desktop (macOS)**.
+> macOS 飞书 / Lark 桌面端 **行内小表情（`tag=10`）收藏、自定义贴表情（Reaction）与本地素材库** 插件。  
+> Personal **inline emoji (`tag=10`) favorites**, **custom message Reactions** & **local material library** plugin for **Lark / Feishu Desktop (macOS)**.
 
 - **零外部依赖**：纯 Python 3 标准库安装/补丁器 + 原生 ES2019 注入脚本。
 - **保护外层签名与权限 + 防 Gatekeeper 误报损坏**：仅增量修补 `lark-api.asar`，绝不修改 `Info.plist`，保持外层签名与 macOS 截屏/钥匙串 TCC 权限有效；注入前自动检测并清理浏览器下载残留的 `com.apple.quarantine` 隔离属性，若无法清理则拒绝修改，避免触发「飞书已损坏，无法打开」。
@@ -67,7 +67,7 @@ AI 会自动按 [`SKILL.md`](SKILL.md) 执行并在完成后用真实日志验�
 1. **绝不改 `Contents/Info.plist`**：改了会导致外层 `codesign` 失效、截屏与钥匙串权限异常。
 2. **注入前必须清理 `com.apple.quarantine`**：`lark-api.asar` 是 `Lark Framework.framework` 内的封签资源；若 `/Applications/Lark.app` 仍带有浏览器下载产生的 `com.apple.quarantine` 属性，修改 `lark-api.asar` 后 macOS Gatekeeper 会弹窗报「飞书已损坏，无法打开」。本工具会在写盘前自动执行 `xattr -drs com.apple.quarantine`，若清理失败则中止注入，绝不写坏飞书。
 3. **不绕过 macOS TCC**：远程 SSH / 无「App 管理」权限的进程写 `/Applications/Lark.app` 会被系统拦截（`Operation not permitted`），需由本机已授权终端或已授权 Python 的 LaunchAgent 执行。
-4. **严守 `640 KiB` 预加载体积上限**：Lark 桌面端 `ShellAPI` 加载 `lark-api-injected.js` 存在 `704 KiB`（`0xB0000`）缓冲上限，超限会截断并触发「提示页面异常」。本工具自动将内嵌 gzip 控制在 `≤ 48 KiB`，全量词库经 `~/.lark-inline-emoji/live-data.json` 热加载。
+4. **严守 `640 KiB` 预加载体积上限**：Lark 桌面端 `ShellAPI` 加载 `lark-api-injected.js` 存在 `704 KiB`（`0xB0000`）缓冲上限，超限会截断并触发「提示页面异常」。本工具注入前自动按行压缩脚本，并将内嵌 gzip 控制在 `≤ 8 KiB`，全量词库经 `~/.lark-inline-emoji/live-data.json` 热加载。
 5. **必须做双验收**：`install.py --status`（`patched: true`, `oversized: false`, `codesignValid: true`, `quarantinePresent: false`, `missingPlugins: []`；注：已注入态下 `sealedResourcesModified: true`、`gatekeeperSafe: false` 属如实汇报）+ 飞书 `apollo_YYYY.MMDD.log` 中 `lark-api-injected.js` 全部 `RunScriptend, result=1` 且 0 条 `SyntaxError`。
 6. **不默认开启后台自动注入**：飞书更新或重装后必须先让原版飞书正常打开一次完成 macOS 首次完整性校验，再重新让 AI 注入或运行 `lark-reinject`。
 
@@ -75,6 +75,11 @@ AI 会自动按 [`SKILL.md`](SKILL.md) 执行并在完成后用真实日志验�
 
 ## ✨ 核心功能 / Features
 
+- **★ 自定义贴表情（Reaction）与全量隐藏表情（`v0.5.2` 新增）**
+  - **不再反复刷「最近使用」**：打开飞书原生消息贴表情面板时，仅在面板角落展示轻量 **`★ 自定义`** 按钮（面板向上弹放右上角、向下弹放右下角，不遮挡消息气泡与悬停工具条；原生面板关闭、滚动、`Esc` 或点外部即隐藏且不回弹）。
+  - **一库两用（贴表情 + 正文/回复混排）**：点 **`★ 自定义`** 会在原面板位置打开主面板并进入 **贴表情模式**（默认落在「贴表情」页），在「贴表情 / ★ 收藏 / 最近 / 已装词库」中点击任意合规表情都会通过飞书原生 React 回调直接贴到当前消息并自动关闭面板；从输入框点 **`★ 行内收藏`** 或按 `⌥⇧E` 打开时，同一批表情照常作为行内小表情插入正文或话题回复。
+  - **动态全量隐藏词库**：运行时通过飞书桌面端 SDK 自动拉取当前账号可见的完整官方表情与本企业隐藏表情（「已装词库」→ **飞书全量表情**，含隐藏官方 / 本企业隐藏 / 官方默认 / 肤色变体），离线或 SDK 不可用时自动回退内置 18 项「官方隐藏」兜底库。默认预置 `VRHeadset`、`XRHeadset`、`BIGKISS`（如花）、`DULLSTARE`（凝视），支持增删排序与 `~/.lark-inline-emoji/reactions.json` 种子配置；自动放行本企业数字 Key、拦截跨租户长数字 Key。
+  - **消息底部贴表情右键一键双收藏**：在任意消息底部的贴表情上右键，可一键同时收入行内收藏并固定到「贴表情」页。
 - **★ 行内小表情收藏（`tag=10`）**
   - 点击即直接插入当前聊天输入框，**面板不自动关闭**，支持从左到右连续点击、与文字混排发送。
   - 支持批量添加隐藏 / 自定义行内数字 Key（支持 `key` 或 `key=显示名`），自动拦截 `v2_`/`v3_`/`img_` 等贴纸图 Key 并给出清晰提示。
@@ -83,7 +88,7 @@ AI 会自动按 [`SKILL.md`](SKILL.md) 执行并在完成后用真实日志验�
   - 只需把 `.json` 放入 `~/.lark-inline-emoji/catalogs/`（完全隔离在 Git 仓库之外）。
   - **行内表情库（`kind: "inline"`）**：5 列网格，宽幅梗图按原比例展示；点击即插入，右键或点星标一键收藏，支持「收藏本组」。
   - **大贴纸素材库（`kind: "sticker-image"`）**：4 列缩略图浏览，点击复制 PNG 图像到剪贴板，直接在聊天框 `⌘V` 发送；支持通过 `live-data.json` 热加载数千条素材，不占预加载包体积。
-- **四栏切换：`★ 收藏` / `最近` / `已装词库` / `市场`**
+- **五栏切换：`★ 收藏` / `贴表情` / `最近` / `已装词库` / `市场`**
   - 「最近」保留最近成功插入的 60 个不同表情，可一键清空；「全部词库」跨已装词库与收藏（含自定义组名）搜索。
   - 搜索支持中文、全拼（`dagong`）、拼音首字母（`dg`）和 ID。市场列表搜索词库名称、说明、标签和 ID；进入预览后搜索具体表情。
   - 「市场」内置「公开表情市场」，新用户在零收藏、零本地词库时首次打开会自动进入「市场」。可直接预览、插入表情或复制贴纸，不必先安装；带 `probeKeys` 的租户扩展包会通过飞书客户端 SDK 实时核验当前账号权限，仅自动解锁当前账号有权限发送的词库，跨租户自动隐藏。
@@ -124,7 +129,9 @@ python3 tools/install.py --uninstall-watcher
 
 | 操作 | 方式 |
 |---|---|
-| 打开面板 | 点开飞书原生表情面板后点击 **`★ 行内收藏`**（保留聊天框焦点），或按 **`⌥⇧E`**（`Alt+Shift+E`，焦点进入搜索框） |
+| 打开面板（行内插入模式） | 点开飞书原生表情面板后点击 **`★ 行内收藏`**（保留聊天框焦点），或按 **`⌥⇧E`**（`Alt+Shift+E`，焦点进入搜索框） |
+| 打开面板（贴表情模式） | 打开消息自带贴表情面板后点击角落 **`★ 自定义`** → 进入贴表情模式，在「贴表情 / ★ 收藏 / 最近 / 已装词库」点击任意合规表情直接贴到该消息并关闭 |
+| 收藏并固定已有贴表情 | 在聊天消息底部的已有贴表情上 **右键** → 一键同时加入行内收藏与「贴表情」页 |
 | 关闭面板 | **`Esc`** 先退出导入或子预览，再按关闭；点击面板外可直接关闭 |
 | 选中并插入 / 复制 | **方向键**选择，**`Enter`** 插入行内表情或复制贴纸；可连续插入，不关闭面板 |
 | 切换分组 | **`⌘1–⌘9`** 切换第 1–9 个分组（不计「全部」）；搜索框聚焦时也可用 |
@@ -145,6 +152,7 @@ python3 tools/install.py --uninstall-watcher
 ```text
 ~/.lark-inline-emoji/
 ├── favorites.json          # 初始收藏种子（会与飞书 localStorage 自动去重合并）
+├── reactions.json          # （可选）自定义贴表情初始种子（默认预置 VR/XR/如花/凝视）
 ├── markets.json            # CLI 配置的 HTTPS 市场或词库链接
 ├── catalogs/               # 自定义素材库 JSON 或 TSV / CSV / Markdown 表格
 │   └── .cache/             # remoteUrl 远端素材库的本地 24h 缓存
@@ -273,7 +281,7 @@ tail -n 3000 "$LOG" | grep -a -E "lark-api-injected|RunScript|SyntaxError" | tai
     ```
     若第 4 步显示 `valid on disk` 但打开仍弹窗（命中了 macOS `syspolicyd` 失败缓存），重启一次 Mac，或将 `/Applications/Lark.app` APFS 克隆替换刷新 inode 并重注册 LaunchServices 后即可正常打开；原版飞书成功打开一次后，再重新让 AI 注入或执行 `lark-reinject`。
 - **提示 `Permission denied` / `Operation not permitted`**：前往「系统设置 → 隐私与安全性 → App 管理」勾选你使用的终端 App，再在**本机终端**重新执行 `lark-reinject`。
-- **更新插件前遇到飞书「提示页面异常」**：确认已升级到 `v0.2.0+` 并运行 `lark-reinject`。新版内置 `48 KiB` 内嵌预算 + `640 KiB` 硬护栏，彻底规避 Lark `704 KiB` 预加载截断问题。
+- **更新插件前遇到飞书「提示页面异常」**：确认已升级到 `v0.5.2+` 并运行 `lark-reinject`。新版内置注入前脚本压缩 + `8 KiB` 内嵌预算 + `640 KiB` 硬护栏，彻底规避 Lark `704 KiB` 预加载截断问题。
 - **干净卸载**：
   ```bash
   python3 ~/.lark-inline-emoji/app/tools/install.py --uninstall-watcher
@@ -289,8 +297,8 @@ tail -n 3000 "$LOG" | grep -a -E "lark-api-injected|RunScript|SyntaxError" | tai
 ├── SKILL.md                  # 标准 AI Agent Skill（安装/配库/验收/排障手册）
 ├── src/inline-emoji.js       # 飞书页面内运行脚本（Portal UI + React Fiber 桥接 + 热加载）
 ├── tools/
-│   ├── asar_patch.py         # 零依赖 ASAR 增量补丁器（Marker 隔离 + 640 KiB 硬护栏）
-│   ├── catalog_builder.py    # 词库归一化 + 48 KiB 精简内嵌 + live-data.json 构建器
+│   ├── asar_patch.py         # 零依赖 ASAR 增量补丁器（Marker 隔离 + JS 压缩 + 640 KiB 硬护栏）
+│   ├── catalog_builder.py    # 词库归一化 + 内置官方隐藏兜底库 + 8 KiB 精简内嵌 + live-data.json 构建器
 │   ├── install.py            # 主安装 / 卸载 / 联动重注 / CLI 生成器
 │   ├── market_builder.py     # 从词库及表格生成静态市场索引与分片
 │   └── watch.py              # macOS LaunchAgent 自动更新监控与自愈
